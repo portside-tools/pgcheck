@@ -33,6 +33,7 @@ export * from './types.js';
 export { discoverSqlSource } from './discover.js';
 export { SUPABASE_BOOTSTRAP_SQL } from './bootstrap.js';
 export { diffSchema, formatSchemaDiffMarkdown } from './diff.js';
+export { checkTypesDrift, generateDatabaseTypes, mapPgTypeToTs } from './typegen.js';
 
 const ALLOWED_ROLES = new Set<PgRole>(['anon', 'authenticated', 'service_role']);
 

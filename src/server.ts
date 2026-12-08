@@ -5,6 +5,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { resolvePathInsideRoot } from './discover.js';
 import {
+  checkTypesDrift,
   diffSchema,
   formatSchemaDiffMarkdown,
   inspectSchema,
@@ -265,6 +266,53 @@ export function createPgcheckServer(defaultRoot = process.cwd()): McpServer {
             { type: 'text', text: formatSchemaDiffMarkdown(result) },
             { type: 'text', text: JSON.stringify(result, null, 2) },
           ],
+        };
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'check_types',
+    {
+      title: 'Check or Generate Database TypeScript Types',
+      description:
+        'Generate Supabase-compatible TypeScript Database types from live PGlite schema and verify whether the target types file is in sync (or write it atomically when write=true).',
+      inputSchema: {
+        rootDir: z
+          .string()
+          .optional()
+          .describe('Repository root directory (defaults to current working directory).'),
+        filePath: z
+          .string()
+          .optional()
+          .describe(
+            'Optional target TypeScript file path inside rootDir (auto-detects types/database.ts, src/types/database.ts, lib/database.types.ts, or src/lib/database.types.ts).',
+          ),
+        schema: z
+          .string()
+          .default('public')
+          .describe('Target PostgreSQL schema (default "public").'),
+        write: z
+          .boolean()
+          .default(false)
+          .describe('When true, write generated types to disk atomically (default false).'),
+      },
+    },
+    async ({ rootDir, filePath, schema, write }) => {
+      try {
+        const root = rootDir ?? defaultRoot;
+        assertRootExists(root);
+        const safeFilePath = confineOptionalPath(root, filePath, 'Types file');
+        const result = await checkTypesDrift({
+          rootDir: root,
+          filePath: safeFilePath,
+          schema,
+          write,
+        });
+        return {
+          content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
         };
       } catch (err) {
         return errorResult(err);

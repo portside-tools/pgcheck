@@ -222,3 +222,33 @@ export interface SchemaDiffResult {
   droppedFunctions: string[];
   alteredFunctions: AlteredFunctionDiff[];
 }
+
+export interface GenerateDatabaseTypesOptions extends PgcheckDbOptions {
+  /** Target PostgreSQL schema (defaults to 'public'). */
+  schema?: string;
+}
+
+export interface GenerateDatabaseTypesResult {
+  schema: string;
+  tableCount: number;
+  functionCount: number;
+  code: string;
+}
+
+export interface CheckTypesDriftOptions extends GenerateDatabaseTypesOptions {
+  /** Target TypeScript file path (relative to rootDir or absolute within rootDir). */
+  filePath?: string;
+  /** When true, write generated types to disk atomically. */
+  write?: boolean;
+}
+
+export interface CheckTypesDriftResult {
+  inSync: boolean;
+  wrote: boolean;
+  exists: boolean;
+  filePath: string;
+  schema: string;
+  tableCount: number;
+  functionCount: number;
+  code: string;
+}

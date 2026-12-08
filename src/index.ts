@@ -3,14 +3,17 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import {
   formatInspectReport,
   formatQueryReport,
+  formatTypesReport,
   formatVerifyReport,
   parseDiffArgs,
   parseInspectArgs,
   parseQueryArgs,
+  parseTypesArgs,
   parseVerifyArgs,
   shouldFailVerify,
 } from './cli.js';
 import {
+  checkTypesDrift,
   diffSchema,
   formatSchemaDiffMarkdown,
   inspectSchema,
@@ -31,7 +34,9 @@ Usage:
   pgcheck query --sql "<sql>" [--as <uuid|anon|service_role>] [--seed <file>] [--dir <path>] [--json]
                           Run a role-scoped SQL query against replayed migrations
   pgcheck diff [--dir <path>] [--base <ref>] [--schema <name>] [--json]
-                          Diff working-tree schema against a base git ref (default: main)`;
+                          Diff working-tree schema against a base git ref (default: main)
+  pgcheck types [--dir <path>] [--file <path>] [--schema <name>] [--write] [--check] [--json]
+                          Generate or verify Supabase-compatible TypeScript types from live schema`;
 
 async function main(): Promise<void> {
   const [, , command, ...args] = process.argv;
@@ -110,6 +115,26 @@ async function main(): Promise<void> {
       schema: parsed.schema,
     });
     console.log(parsed.json ? JSON.stringify(result, null, 2) : formatSchemaDiffMarkdown(result));
+    return;
+  }
+
+  if (command === 'types') {
+    if (args.includes('--help') || args.includes('-h')) {
+      console.log(USAGE);
+      return;
+    }
+    const parsed = parseTypesArgs(args);
+    const result = await checkTypesDrift({
+      rootDir: parsed.rootDir ?? defaultRoot,
+      migrationsDir: parsed.migrationsDir,
+      filePath: parsed.filePath,
+      schema: parsed.schema,
+      write: parsed.write,
+    });
+    console.log(parsed.json ? JSON.stringify(result, null, 2) : formatTypesReport(result));
+    if (parsed.check && !result.inSync) {
+      process.exitCode = 1;
+    }
     return;
   }
 

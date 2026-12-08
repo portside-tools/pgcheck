@@ -25,7 +25,8 @@ Use `pgcheck`'s MCP tools whenever a task touches SQL migrations, Supabase schem
   2. **Stranger** (`role: "authenticated"`, `userId: <other>`) — confirms cross-user read/write returns 0 rows or fails cleanly.
   3. **Anonymous** (`role: "anon"`) — confirms unauthenticated access is blocked unless intentionally public.
 
-## 4. Before Opening a PR or Handing Off — Diff Schema Against Base Ref
+## 4. Before Opening a PR or Handing Off — Diff Schema & Check TypeScript Types
 
 - Call `diff_schema` (default `baseRef: "main"`, `schema: "public"`) or run `pgcheck diff` to compare the working-tree schema against the base git branch in PGlite.
 - Review added/dropped tables, column additions/drops/type or nullability changes, RLS enablement flips, policies, and functions before handing off.
+- Call `check_types` (or run `pgcheck types --check`) to verify that generated Supabase-compatible TypeScript `Database` types match the live schema; pass `write: true` (or `pgcheck types --write`) to regenerate the types file cleanly.

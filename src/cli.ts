@@ -1,4 +1,5 @@
 import type {
+  CheckTypesDriftResult,
   PgRole,
   SchemaInspectionResult,
   TestRlsQueriesResult,
@@ -36,6 +37,16 @@ export interface ParsedDiffArgs {
   rootDir?: string;
   baseRef?: string;
   schema?: string;
+  json: boolean;
+}
+
+export interface ParsedTypesArgs {
+  rootDir?: string;
+  migrationsDir?: string;
+  filePath?: string;
+  schema?: string;
+  write: boolean;
+  check: boolean;
   json: boolean;
 }
 
@@ -183,6 +194,35 @@ export function parseDiffArgs(args: string[]): ParsedDiffArgs {
   return parsed;
 }
 
+export function parseTypesArgs(args: string[]): ParsedTypesArgs {
+  const parsed: ParsedTypesArgs = { write: false, check: false, json: false };
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === '--dir' || arg === '--root') {
+      parsed.rootDir = takeValue(args, i, arg);
+      i++;
+    } else if (arg === '--migrations') {
+      parsed.migrationsDir = takeValue(args, i, arg);
+      i++;
+    } else if (arg === '--file') {
+      parsed.filePath = takeValue(args, i, arg);
+      i++;
+    } else if (arg === '--schema') {
+      parsed.schema = takeValue(args, i, arg);
+      i++;
+    } else if (arg === '--write') {
+      parsed.write = true;
+    } else if (arg === '--check') {
+      parsed.check = true;
+    } else if (arg === '--json') {
+      parsed.json = true;
+    } else {
+      throw new Error(`Unknown flag for types: ${arg}`);
+    }
+  }
+  return parsed;
+}
+
 export function shouldFailVerify(result: VerifyMigrationsResult, strict: boolean): boolean {
   if (!result.ok) return true;
   if (strict && result.warnings.length > 0) return true;
@@ -284,4 +324,18 @@ export function formatQueryReport(result: TestRlsQueriesResult): string {
     }
   }
   return lines.join('\n');
+}
+
+export function formatTypesReport(result: CheckTypesDriftResult): string {
+  const counts = `${result.tableCount} ${result.tableCount === 1 ? 'table' : 'tables'}, ${result.functionCount} ${result.functionCount === 1 ? 'function' : 'functions'}`;
+  if (result.wrote) {
+    return `[OK] pgcheck types — wrote ${result.filePath} (${counts})`;
+  }
+  if (result.inSync) {
+    return `[OK] pgcheck types — ${result.filePath} is in sync (${counts})`;
+  }
+  if (!result.exists) {
+    return `[DRIFT] pgcheck types — ${result.filePath} does not exist (${counts}). Run "pgcheck types --write" to generate it.`;
+  }
+  return `[DRIFT] pgcheck types — ${result.filePath} is out of sync with the live "${result.schema}" schema (${counts}). Run "pgcheck types --write" to update it.`;
 }

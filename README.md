@@ -61,6 +61,7 @@ When building Postgres/Supabase apps with AI coding agents:
 | `verify_migrations` | **After** adding or editing SQL migrations | Per-file pass/fail with exact Postgres error details + full **RLS Audit** & warnings |
 | `test_rls_query` | **After** adding or changing RLS policies | Executes multi-actor **Role Transactions** (`anon`, `authenticated` with `userId`/JWT, `service_role`) against seeded `auth.users` & fixture SQL |
 | `diff_schema` | **Before** opening a PR or handing off schema changes | Structural PGlite diff between a base git ref (default `main`) and the working tree: added/dropped tables, column/RLS/policy changes, and functions |
+| `check_types` | **After** schema changes or in CI | Generates Supabase-compatible TypeScript `Database` types from live PGlite schema and reports drift (or writes the types file atomically when `write: true`) |
 
 ---
 
@@ -78,6 +79,9 @@ pgcheck query --sql "SELECT * FROM public.notes" --as anon [--seed <file>] [--di
 
 # Diff the working-tree schema against a base git ref (default: main)
 pgcheck diff [--dir <path>] [--base <ref>] [--schema <name>] [--json]
+
+# Generate or verify Supabase-compatible TypeScript Database types from live schema
+pgcheck types [--dir <path>] [--file <path>] [--schema <name>] [--write] [--check] [--json]
 
 # Start the MCP server over stdio
 pgcheck mcp
@@ -207,7 +211,8 @@ In repositories containing `supabase/migrations/`, `supabase/schema.sql`, or `pr
 
 1. **SQL Source Discovery** (`src/discover.ts`): Resolves `supabase/migrations/`, `supabase/schema.sql`, `prisma/migrations/`, `drizzle/`, `migrations/`, or explicit paths in deterministic order.
 2. **Supabase Bootstrap** (`src/bootstrap.ts`): Provisions `anon`/`authenticated`/`service_role`, `auth.*`, `storage.*`, and pre-migration `ALTER DEFAULT PRIVILEGES`.
-3. **PGlite Harness** (`src/harness.ts`): Public library API (`createPgcheckDb`, `verifyMigrations`, `inspectSchema`, `testRlsQueries`, `diffSchema`, `formatSchemaDiffMarkdown`, `asAuthenticatedUser`, `asAnon`, `asServiceRole`, `truncatePublicTables`).
+3. **PGlite Harness** (`src/harness.ts`): Public library API (`createPgcheckDb`, `verifyMigrations`, `inspectSchema`, `testRlsQueries`, `diffSchema`, `formatSchemaDiffMarkdown`, `generateDatabaseTypes`, `checkTypesDrift`, `mapPgTypeToTs`, `asAuthenticatedUser`, `asAnon`, `asServiceRole`, `truncatePublicTables`).
 4. **Schema Diff Engine** (`src/diff.ts`): Replays the base git ref and working-tree SQL Sources in PGlite and computes structural table, column, RLS, policy, and function diffs.
-5. **MCP Server** (`src/server.ts` via `src/index.ts`): Exposes `verify_migrations`, `inspect_schema`, `test_rls_query`, and `diff_schema` over stdio.
-6. **CLI & Agent Skill** (`src/cli.ts`, `skills/pgcheck/SKILL.md`): Human-readable and `--json` reports for terminal and CI use.
+5. **TypeScript Typegen & Drift Engine** (`src/typegen.ts`): Emits deterministic Supabase-compatible `Database` TypeScript interfaces from live PGlite schema and detects or writes type file updates atomically.
+6. **MCP Server** (`src/server.ts` via `src/index.ts`): Exposes `verify_migrations`, `inspect_schema`, `test_rls_query`, `diff_schema`, and `check_types` over stdio.
+7. **CLI & Agent Skill** (`src/cli.ts`, `skills/pgcheck/SKILL.md`): Human-readable and `--json` reports for terminal and CI use.
