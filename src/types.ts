@@ -2,6 +2,7 @@ export type SqlSourceKind =
   | 'supabase-migrations'
   | 'supabase-schema'
   | 'prisma-migrations'
+  | 'drizzle-migrations'
   | 'migrations-dir'
   | 'explicit';
 

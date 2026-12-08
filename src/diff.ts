@@ -108,6 +108,13 @@ function selectBaseSqlPaths(allPaths: string[]): string[] {
     return prismaMigrations;
   }
 
+  const drizzleMigrations = allPaths
+    .filter((p) => /^drizzle\/[^/]+\.sql$/.test(p))
+    .sort();
+  if (drizzleMigrations.length > 0) {
+    return drizzleMigrations;
+  }
+
   const migrationsDir = allPaths.filter((p) => /^migrations\/[^/]+\.sql$/.test(p)).sort();
   if (migrationsDir.length > 0) {
     return migrationsDir;

@@ -37,14 +37,18 @@ When building Postgres/Supabase apps with AI coding agents:
   2. `supabase/migrations/*.sql`
   3. `supabase/schema.sql`
   4. `prisma/migrations/*/migration.sql`
-  5. `migrations/*.sql` or `db/migrations/*.sql`
+  5. `drizzle/*.sql`
+  6. `migrations/*.sql` or `db/migrations/*.sql`
 - **Supabase-Compatible Bootstrap**: Before repo SQL runs, `SUPABASE_BOOTSTRAP_SQL` sets up:
   - Roles: `anon`, `authenticated`, and `service_role` (`BYPASSRLS`)
   - Auth stubs: `auth.users`, `auth.uid()`, `auth.role()`, `auth.jwt()`, `auth.email()`
   - Storage stubs: `storage.buckets`, `storage.objects`, `storage.foldername()`, `storage.filename()`, `storage.extension()`
   - Built-in PGlite contrib extensions: `uuid-ossp`, `pgcrypto`, `pg_trgm`, `citext`, `unaccent`, `moddatetime`
   - `ALTER DEFAULT PRIVILEGES` applied **before** migrations so RLS is the access boundary while preserving any explicit `REVOKE` statements in your migrations.
-- **RLS Audit**: Inspects `pg_class` and `pg_policies` after replay and flags any `public` table missing `ENABLE ROW LEVEL SECURITY` or having 0 policies.
+- **RLS Audit & Migration Security Warnings**: Inspects `pg_class`, `pg_policies`, and `pg_proc` after replay and flags:
+  - Tables missing `ENABLE ROW LEVEL SECURITY` or having 0 policies
+  - `SECURITY DEFINER` functions missing an explicit `SET search_path`
+  - Overly permissive RLS policies (`USING (true)` / `WITH CHECK (true)`) granting unrestricted write/ALL access to `anon`/`authenticated`/`public` or unrestricted `SELECT` to `anon`
 - **Role Transactions**: Executes SQL inside `db.transaction()` with `SET LOCAL ROLE` and `request.jwt.claim.*` settings to prove owner vs. stranger vs. `anon` isolation.
 
 ---
@@ -201,7 +205,7 @@ In repositories containing `supabase/migrations/`, `supabase/schema.sql`, or `pr
 
 ## Architecture
 
-1. **SQL Source Discovery** (`src/discover.ts`): Resolves `supabase/migrations/`, `supabase/schema.sql`, `prisma/migrations/`, `migrations/`, or explicit paths in deterministic order.
+1. **SQL Source Discovery** (`src/discover.ts`): Resolves `supabase/migrations/`, `supabase/schema.sql`, `prisma/migrations/`, `drizzle/`, `migrations/`, or explicit paths in deterministic order.
 2. **Supabase Bootstrap** (`src/bootstrap.ts`): Provisions `anon`/`authenticated`/`service_role`, `auth.*`, `storage.*`, and pre-migration `ALTER DEFAULT PRIVILEGES`.
 3. **PGlite Harness** (`src/harness.ts`): Public library API (`createPgcheckDb`, `verifyMigrations`, `inspectSchema`, `testRlsQueries`, `diffSchema`, `formatSchemaDiffMarkdown`, `asAuthenticatedUser`, `asAnon`, `asServiceRole`, `truncatePublicTables`).
 4. **Schema Diff Engine** (`src/diff.ts`): Replays the base git ref and working-tree SQL Sources in PGlite and computes structural table, column, RLS, policy, and function diffs.

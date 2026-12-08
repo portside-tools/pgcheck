@@ -104,6 +104,18 @@ describe('discoverSqlSource', () => {
     expect(source.files.map((f) => f.name)).toEqual(['20260101_init/migration.sql']);
   });
 
+  it('discovers drizzle/*.sql in sorted order', () => {
+    const root = makeTempRepo();
+    const drizzleDir = path.join(root, 'drizzle');
+    mkdirSync(drizzleDir, { recursive: true });
+    writeFileSync(path.join(drizzleDir, '0001_add_col.sql'), 'ALTER TABLE public.items ADD COLUMN title text;');
+    writeFileSync(path.join(drizzleDir, '0000_init.sql'), 'CREATE TABLE public.items (id int PRIMARY KEY);');
+
+    const source = discoverSqlSource({ rootDir: root });
+    expect(source.kind).toBe('drizzle-migrations');
+    expect(source.files.map((f) => f.name)).toEqual(['0000_init.sql', '0001_add_col.sql']);
+  });
+
   it('includes prefix-matching files when upTo is a prefix like "0001"', () => {
     const root = makeTempRepo();
     const migDir = path.join(root, 'supabase', 'migrations');
@@ -165,6 +177,64 @@ describe('verifyMigrations & inspectSchema', () => {
       'Owner can insert own notes',
       'Owner can read own notes',
     ]);
+  });
+
+  it('warns on SECURITY DEFINER functions without SET search_path and overly permissive RLS policies', async () => {
+    const root = makeTempRepo();
+    const sbDir = path.join(root, 'supabase');
+    mkdirSync(sbDir, { recursive: true });
+    writeFileSync(
+      path.join(sbDir, 'schema.sql'),
+      `
+CREATE TABLE public.docs (
+  id serial PRIMARY KEY,
+  body text NOT NULL
+);
+ALTER TABLE public.docs ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY "Open write for authenticated"
+  ON public.docs FOR INSERT
+  TO authenticated
+  WITH CHECK (true);
+
+CREATE POLICY "Anon read all"
+  ON public.docs FOR SELECT
+  TO anon
+  USING (true);
+
+CREATE POLICY "Authenticated read all"
+  ON public.docs FOR SELECT
+  TO authenticated
+  USING (true);
+
+CREATE FUNCTION public.unsafe_admin_fn(target_id int)
+RETURNS void
+LANGUAGE sql
+SECURITY DEFINER
+AS $$ SELECT 1; $$;
+
+CREATE FUNCTION public.hardened_admin_fn(target_id int)
+RETURNS void
+LANGUAGE sql
+SECURITY DEFINER
+SET search_path = ''
+AS $$ SELECT 1; $$;
+`,
+    );
+
+    const result = await verifyMigrations({ rootDir: root });
+    expect(result.ok).toBe(true);
+    expect(result.warnings).toContain(
+      'Function public.unsafe_admin_fn(target_id integer) is SECURITY DEFINER without an explicit SET search_path.',
+    );
+    expect(result.warnings.some((w) => w.includes('hardened_admin_fn'))).toBe(false);
+    expect(result.warnings).toContain(
+      'Policy "Open write for authenticated" on public.docs allows unrestricted INSERT access (true) for authenticated.',
+    );
+    expect(result.warnings).toContain(
+      'Policy "Anon read all" on public.docs allows unrestricted SELECT access (true) for anon.',
+    );
+    expect(result.warnings.some((w) => w.includes('Authenticated read all'))).toBe(false);
   });
 });
 

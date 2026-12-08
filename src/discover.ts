@@ -79,7 +79,7 @@ function filterUpTo(files: DiscoveredSqlFile[], upTo?: string): DiscoveredSqlFil
 /**
  * Auto-discovers SQL migration or schema files in a repository.
  * Search order: explicit sqlPaths/migrationsDir -> supabase/migrations -> supabase/schema.sql
- * -> prisma/migrations -> migrations/ -> db/migrations/.
+ * -> prisma/migrations -> drizzle/ -> migrations/ -> db/migrations/.
  */
 export function discoverSqlSource(options: PgcheckDbOptions = {}): DiscoveredSqlSource {
   const rootDir = path.resolve(options.rootDir ?? process.cwd());
@@ -151,6 +151,16 @@ export function discoverSqlSource(options: PgcheckDbOptions = {}): DiscoveredSql
     };
   }
 
+  const drizzleDir = path.join(rootDir, 'drizzle');
+  const drizzleMigrations = listSqlFilesInDir(rootDir, drizzleDir);
+  if (drizzleMigrations.length > 0) {
+    return {
+      kind: 'drizzle-migrations',
+      rootDir,
+      files: filterUpTo(drizzleMigrations, options.upTo),
+    };
+  }
+
   for (const rel of ['migrations', path.join('db', 'migrations')]) {
     const candidate = path.join(rootDir, rel);
     const found = listSqlFilesInDir(rootDir, candidate);
@@ -164,6 +174,6 @@ export function discoverSqlSource(options: PgcheckDbOptions = {}): DiscoveredSql
   }
 
   throw new Error(
-    `No SQL migrations or schema found under ${rootDir}. Checked supabase/migrations/, supabase/schema.sql, prisma/migrations/, migrations/, and db/migrations/.`,
+    `No SQL migrations or schema found under ${rootDir}. Checked supabase/migrations/, supabase/schema.sql, prisma/migrations/, drizzle/, migrations/, and db/migrations/.`,
   );
 }

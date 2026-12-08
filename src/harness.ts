@@ -285,11 +285,12 @@ export async function auditRls(db: PGlite, schema = 'public'): Promise<RlsTableA
 
 /**
  * Replays all discovered migrations/schema in a fresh PGlite database, reporting
- * per-file execution results plus an RLS coverage audit for `public` tables.
+ * per-file execution results plus an RLS coverage audit and security checks.
  */
 export async function verifyMigrations(
-  options: PgcheckDbOptions = {},
+  options: PgcheckDbOptions & { schema?: string } = {},
 ): Promise<VerifyMigrationsResult> {
+  const targetSchema = options.schema ?? 'public';
   const source = discoverSqlSource(options);
   const db = newPgliteInstance();
   const steps: MigrationStepResult[] = [];
@@ -324,16 +325,82 @@ export async function verifyMigrations(
       }
     }
 
-    const rlsAudit = ok ? await auditRls(db, 'public') : [];
+    const rlsAudit = ok ? await auditRls(db, targetSchema) : [];
     const warnings: string[] = [];
 
     for (const table of rlsAudit) {
       if (!table.rlsEnabled) {
-        warnings.push(`Table public.${table.table} does NOT have RLS enabled.`);
+        warnings.push(`Table ${targetSchema}.${table.table} does NOT have RLS enabled.`);
       } else if (table.policyCount === 0) {
         warnings.push(
-          `Table public.${table.table} has RLS enabled but 0 policies (all non-bypass queries will be denied).`,
+          `Table ${targetSchema}.${table.table} has RLS enabled but 0 policies (all non-bypass queries will be denied).`,
         );
+      }
+    }
+
+    if (ok) {
+      const unsafeFuncs = await db.query<{ name: string; arguments: string }>(
+        `SELECT p.proname AS name,
+                pg_get_function_identity_arguments(p.oid) AS arguments
+         FROM pg_proc p
+         JOIN pg_namespace n ON n.oid = p.pronamespace
+         WHERE n.nspname = $1
+           AND p.prosecdef = true
+           AND (
+             p.proconfig IS NULL
+             OR NOT EXISTS (
+               SELECT 1 FROM unnest(p.proconfig) cfg WHERE cfg LIKE 'search_path=%'
+             )
+           )
+         ORDER BY p.proname`,
+        [targetSchema],
+      );
+
+      for (const fn of unsafeFuncs.rows) {
+        warnings.push(
+          `Function ${targetSchema}.${fn.name}(${fn.arguments}) is SECURITY DEFINER without an explicit SET search_path.`,
+        );
+      }
+
+      const permissivePolicies = await db.query<{
+        tablename: string;
+        policyname: string;
+        cmd: string;
+        roles: string[] | string;
+        qual: string | null;
+        with_check: string | null;
+      }>(
+        `SELECT tablename, policyname, cmd, roles, qual, with_check
+         FROM pg_policies
+         WHERE schemaname = $1
+           AND (qual = 'true' OR with_check = 'true')
+         ORDER BY tablename, policyname`,
+        [targetSchema],
+      );
+
+      for (const p of permissivePolicies.rows) {
+        const roles = Array.isArray(p.roles)
+          ? p.roles
+          : String(p.roles)
+              .replace(/^\{|\}$/g, '')
+              .split(',')
+              .filter(Boolean);
+        const cmdUpper = p.cmd.toUpperCase();
+        const isWriteOrAll =
+          cmdUpper === 'INSERT' ||
+          cmdUpper === 'UPDATE' ||
+          cmdUpper === 'DELETE' ||
+          cmdUpper === 'ALL';
+        const isPublicOrAppRole = roles.some(
+          (r) => r === 'anon' || r === 'authenticated' || r === 'public',
+        );
+        const isAnonSelect = cmdUpper === 'SELECT' && roles.includes('anon');
+
+        if ((isWriteOrAll && isPublicOrAppRole) || isAnonSelect) {
+          warnings.push(
+            `Policy "${p.policyname}" on ${targetSchema}.${p.tablename} allows unrestricted ${p.cmd} access (true) for ${roles.join(', ')}.`,
+          );
+        }
       }
     }
 

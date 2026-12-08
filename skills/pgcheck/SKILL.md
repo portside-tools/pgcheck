@@ -14,9 +14,9 @@ Use `pgcheck`'s MCP tools whenever a task touches SQL migrations, Supabase schem
 
 ## 2. After Writing or Editing Migrations — Verify & Audit RLS
 
-- Call `verify_migrations` to replay every migration in a fresh in-memory PGlite database.
+- Call `verify_migrations` to replay every migration in a fresh in-memory PGlite database (auto-discovers `supabase/migrations/`, `supabase/schema.sql`, `prisma/migrations/`, `drizzle/*.sql`, `migrations/`, and `db/migrations/`).
 - Fix any SQL error before finishing.
-- Check `warnings` for any new `public` table missing `ENABLE ROW LEVEL SECURITY` or missing policies.
+- Check `warnings` for any new table missing `ENABLE ROW LEVEL SECURITY`, having 0 policies, `SECURITY DEFINER` functions missing an explicit `SET search_path`, or overly permissive RLS policies (`USING (true)` / `WITH CHECK (true)`).
 
 ## 3. When Adding or Changing RLS Policies — Prove Isolation
 
