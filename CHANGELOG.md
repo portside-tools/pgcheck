@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.4.0] - 2026-12-08
+
+### Features
+
+- add pgcheck types CLI command and check_types MCP tool
+
 ## [0.3.0] - 2026-12-08
 
 ### Features
