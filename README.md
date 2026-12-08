@@ -1,4 +1,4 @@
-# pgcheck — Zero-Docker Postgres & Supabase Verifier for AI Coding Agents
+# pgcheck â€” Zero-Docker Postgres & Supabase Verifier for AI Coding Agents
 
 [![TypeScript](https://img.shields.io/badge/TypeScript-7.0-3178C6?style=flat&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![Node.js](https://img.shields.io/badge/Node.js-%3E%3D20-339933?style=flat&logo=node.js&logoColor=white)](https://nodejs.org/)
@@ -6,10 +6,10 @@
 [![MCP SDK](https://img.shields.io/badge/MCP-SDK_1.32-111111?style=flat&logo=modelcontextprotocol&logoColor=white)](https://modelcontextprotocol.io/)
 [![Zod](https://img.shields.io/badge/Zod-4.6-3E67B1?style=flat&logo=zod&logoColor=white)](https://zod.dev/)
 [![Vitest](https://img.shields.io/badge/Vitest-5.1-6E9F18?style=flat&logo=vitest&logoColor=white)](https://vitest.dev/)
-[![GitHub Actions](https://img.shields.io/badge/CI-GitHub_Actions-2088FF?style=flat&logo=githubactions&logoColor=white)](https://github.com/BinongoIsrael/pgcheck/actions)
+[![GitHub Actions](https://img.shields.io/badge/CI-GitHub_Actions-2088FF?style=flat&logo=githubactions&logoColor=white)](https://github.com/portside-tools/pgcheck/actions)
 [![Agent-Agnostic](https://img.shields.io/badge/Agents-Antigravity_%7C_Claude_%7C_Cursor-6C47FF?style=flat)](https://modelcontextprotocol.io/)
 
-An agent-agnostic **in-memory PGlite harness, CLI, MCP server, and Skill bundle** for verifying PostgreSQL & Supabase migrations, inspecting live schema, and proving Row Level Security (RLS) isolation — with **zero Docker**.
+An agent-agnostic **in-memory PGlite harness, CLI, MCP server, and Skill bundle** for verifying PostgreSQL & Supabase migrations, inspecting live schema, and proving Row Level Security (RLS) isolation â€” with **zero Docker**.
 
 Powered by `@electric-sql/pglite` (WASM PostgreSQL), `pgcheck` auto-discovers your repository's **SQL Source**, runs a Supabase-compatible **Bootstrap**, replays every migration in-memory, runs an **RLS Audit**, and lets both humans and AI agents execute **Role Transactions** (`anon`, `authenticated`, `service_role`) across **Antigravity**, **Claude Code**, **Cursor**, Vitest, and CI.
 
@@ -20,7 +20,7 @@ Powered by `@electric-sql/pglite` (WASM PostgreSQL), `pgcheck` auto-discovers yo
 When building Postgres/Supabase apps with AI coding agents:
 - Agents guess column names, nullability, or existing RLS policies from stale context.
 - Broken migration ordering or missing `ENABLE ROW LEVEL SECURITY` slips past typecheck and unit tests.
-- Spinning up Docker + `supabase start` just to verify a migration or test one RLS policy is slow and fragile—especially on Windows and CI.
+- Spinning up Docker + `supabase start` just to verify a migration or test one RLS policy is slow and fragileâ€”especially on Windows and CI.
 
 `pgcheck` gives agents and Vitest suites a real, isolated PostgreSQL engine in memory so migrations and RLS isolation are proven before code is ever handed off.
 
@@ -74,7 +74,7 @@ pgcheck mcp
 Example `pgcheck verify` output:
 
 ```text
-pgcheck verify (supabase-migrations) — 2/2 SQL files applied
+pgcheck verify (supabase-migrations) â€” 2/2 SQL files applied
   [OK]   supabase/migrations/20260718073011_create_nsc_schema.sql (79ms)
   [OK]   supabase/migrations/20260721150000_auto_create_user_profile.sql (123ms)
 
@@ -94,7 +94,7 @@ Use `--strict` in CI to exit with code `1` whenever any `public` table has an RL
 
 ## Library Usage (Vitest)
 
-Import the harness directly in your test suites—no copy-pasted PGlite boilerplate per repo:
+Import the harness directly in your test suitesâ€”no copy-pasted PGlite boilerplate per repo:
 
 ```ts
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
