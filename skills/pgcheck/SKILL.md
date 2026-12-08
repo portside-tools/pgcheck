@@ -1,0 +1,26 @@
+---
+name: pgcheck
+description: Verify Postgres/Supabase migrations, inspect live schema/RLS policies, and prove RLS isolation in-memory using PGlite (zero Docker).
+---
+
+# pgcheck Workflow
+
+Use `pgcheck`'s MCP tools whenever a task touches SQL migrations, Supabase schemas, RLS policies, or database queries.
+
+## 1. Before Editing SQL or Queries — Inspect Live Schema
+
+- Call `inspect_schema` (optionally scoped to `table`) to read the actual columns, types, RLS flags, policies, and functions from replayed migrations.
+- Never guess column names, nullability, or existing RLS policies from memory.
+
+## 2. After Writing or Editing Migrations — Verify & Audit RLS
+
+- Call `verify_migrations` to replay every migration in a fresh in-memory PGlite database.
+- Fix any SQL error before finishing.
+- Check `warnings` for any new `public` table missing `ENABLE ROW LEVEL SECURITY` or missing policies.
+
+## 3. When Adding or Changing RLS Policies — Prove Isolation
+
+- Call `test_rls_query` with seeded `users` + `seedSql` and at least three actors:
+  1. **Owner / authorized member** (`role: "authenticated"`, `userId: <owner>`) — confirms intended read/write succeeds.
+  2. **Stranger** (`role: "authenticated"`, `userId: <other>`) — confirms cross-user read/write returns 0 rows or fails cleanly.
+  3. **Anonymous** (`role: "anon"`) — confirms unauthenticated access is blocked unless intentionally public.

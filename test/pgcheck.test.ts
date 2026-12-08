@@ -1,0 +1,253 @@
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  asAnon,
+  asAuthenticatedUser,
+  asServiceRole,
+  createPgcheckDb,
+  discoverSqlSource,
+  inspectSchema,
+  seedAuthUser,
+  testRlsQueries,
+  truncatePublicTables,
+  verifyMigrations,
+} from '../src/harness.js';
+import {
+  parseInspectArgs,
+  parseQueryArgs,
+  parseVerifyArgs,
+  shouldFailVerify,
+} from '../src/cli.js';
+
+const USER_A = '11111111-1111-4111-8111-111111111111';
+const USER_B = '22222222-2222-4222-8222-222222222222';
+
+const SAMPLE_MIGRATION = `
+CREATE TABLE public.notes (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+  body text NOT NULL
+);
+
+ALTER TABLE public.notes ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY "Owner can read own notes"
+  ON public.notes FOR SELECT
+  TO authenticated
+  USING (auth.uid() = user_id);
+
+CREATE POLICY "Owner can insert own notes"
+  ON public.notes FOR INSERT
+  TO authenticated
+  WITH CHECK (auth.uid() = user_id);
+
+CREATE TABLE public.unprotected_logs (
+  id serial PRIMARY KEY,
+  msg text NOT NULL
+);
+`;
+
+const tempDirs: string[] = [];
+
+function makeTempRepo(): string {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'pgcheck-test-'));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir) rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe('discoverSqlSource', () => {
+  it('discovers supabase/migrations/*.sql in sorted order', () => {
+    const root = makeTempRepo();
+    const migDir = path.join(root, 'supabase', 'migrations');
+    mkdirSync(migDir, { recursive: true });
+    writeFileSync(path.join(migDir, '0002_second.sql'), 'SELECT 2;');
+    writeFileSync(path.join(migDir, '0001_first.sql'), 'SELECT 1;');
+
+    const source = discoverSqlSource({ rootDir: root });
+    expect(source.kind).toBe('supabase-migrations');
+    expect(source.files.map((f) => f.name)).toEqual(['0001_first.sql', '0002_second.sql']);
+  });
+
+  it('falls back to supabase/schema.sql when migrations folder is absent', () => {
+    const root = makeTempRepo();
+    const sbDir = path.join(root, 'supabase');
+    mkdirSync(sbDir, { recursive: true });
+    writeFileSync(path.join(sbDir, 'schema.sql'), SAMPLE_MIGRATION);
+
+    const source = discoverSqlSource({ rootDir: root });
+    expect(source.kind).toBe('supabase-schema');
+    expect(source.files.map((f) => f.relativePath)).toEqual(['supabase/schema.sql']);
+  });
+
+  it('discovers prisma/migrations/*/migration.sql', () => {
+    const root = makeTempRepo();
+    const m1 = path.join(root, 'prisma', 'migrations', '20260101_init');
+    mkdirSync(m1, { recursive: true });
+    writeFileSync(path.join(m1, 'migration.sql'), 'CREATE TABLE public.items (id int PRIMARY KEY);');
+
+    const source = discoverSqlSource({ rootDir: root });
+    expect(source.kind).toBe('prisma-migrations');
+    expect(source.files.map((f) => f.name)).toEqual(['20260101_init/migration.sql']);
+  });
+});
+
+describe('verifyMigrations & inspectSchema', () => {
+  it('replays migrations and flags public tables without RLS', async () => {
+    const root = makeTempRepo();
+    const sbDir = path.join(root, 'supabase');
+    mkdirSync(sbDir, { recursive: true });
+    writeFileSync(path.join(sbDir, 'schema.sql'), SAMPLE_MIGRATION);
+
+    const result = await verifyMigrations({ rootDir: root });
+    expect(result.ok).toBe(true);
+    expect(result.appliedCount).toBe(1);
+    expect(result.rlsAudit).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ table: 'notes', rlsEnabled: true, policyCount: 2 }),
+        expect.objectContaining({ table: 'unprotected_logs', rlsEnabled: false, policyCount: 0 }),
+      ]),
+    );
+    expect(result.warnings).toContain('Table public.unprotected_logs does NOT have RLS enabled.');
+    expect(shouldFailVerify(result, false)).toBe(false);
+    expect(shouldFailVerify(result, true)).toBe(true);
+  });
+
+  it('reports exact failing migration file on broken SQL', async () => {
+    const root = makeTempRepo();
+    const migDir = path.join(root, 'supabase', 'migrations');
+    mkdirSync(migDir, { recursive: true });
+    writeFileSync(path.join(migDir, '0001_ok.sql'), 'CREATE TABLE public.a (id int PRIMARY KEY);');
+    writeFileSync(path.join(migDir, '0002_bad.sql'), 'CREATE TABLE public.b (id nonexistent_type);');
+
+    const result = await verifyMigrations({ rootDir: root });
+    expect(result.ok).toBe(false);
+    expect(result.appliedCount).toBe(1);
+    expect(result.steps[1]?.name).toBe('0002_bad.sql');
+    expect(result.steps[1]?.ok).toBe(false);
+    expect(result.steps[1]?.error?.message).toMatch(/nonexistent_type/i);
+  });
+
+  it('inspects live tables, columns, and RLS policies', async () => {
+    const root = makeTempRepo();
+    const sbDir = path.join(root, 'supabase');
+    mkdirSync(sbDir, { recursive: true });
+    writeFileSync(path.join(sbDir, 'schema.sql'), SAMPLE_MIGRATION);
+
+    const schema = await inspectSchema({ rootDir: root, table: 'notes' });
+    expect(schema.tables).toHaveLength(1);
+    expect(schema.tables[0]?.columns.map((c) => c.name)).toEqual(['id', 'user_id', 'body']);
+    expect(schema.tables[0]?.policies.map((p) => p.name)).toEqual([
+      'Owner can insert own notes',
+      'Owner can read own notes',
+    ]);
+  });
+});
+
+describe('RLS harness & testRlsQueries', () => {
+  it('enforces RLS isolation across owner, stranger, anon, and service_role', async () => {
+    const root = makeTempRepo();
+    const sbDir = path.join(root, 'supabase');
+    mkdirSync(sbDir, { recursive: true });
+    writeFileSync(path.join(sbDir, 'schema.sql'), SAMPLE_MIGRATION);
+
+    const { db } = await createPgcheckDb({ rootDir: root });
+    try {
+      await seedAuthUser(db, { id: USER_A, email: 'a@example.com', displayName: 'Alice' });
+      await seedAuthUser(db, { id: USER_B, email: 'b@example.com', displayName: 'Bob' });
+
+      await asAuthenticatedUser(db, USER_A, (tx) =>
+        tx.query('INSERT INTO public.notes (user_id, body) VALUES ($1::uuid, $2)', [
+          USER_A,
+          'Alice secret',
+        ]),
+      );
+
+      const ownerRead = await asAuthenticatedUser(db, USER_A, (tx) =>
+        tx.query<{ body: string }>('SELECT body FROM public.notes'),
+      );
+      expect(ownerRead.rows).toEqual([{ body: 'Alice secret' }]);
+
+      const strangerRead = await asAuthenticatedUser(db, USER_B, (tx) =>
+        tx.query<{ body: string }>('SELECT body FROM public.notes'),
+      );
+      expect(strangerRead.rows).toEqual([]);
+
+      const anonRead = await asAnon(db, (tx) =>
+        tx.query<{ body: string }>('SELECT body FROM public.notes'),
+      );
+      expect(anonRead.rows).toEqual([]);
+
+      const serviceRead = await asServiceRole(db, (tx) =>
+        tx.query<{ body: string }>('SELECT body FROM public.notes'),
+      );
+      expect(serviceRead.rows).toEqual([{ body: 'Alice secret' }]);
+
+      await truncatePublicTables(db);
+      const afterTruncate = await asServiceRole(db, (tx) =>
+        tx.query('SELECT * FROM public.notes'),
+      );
+      expect(afterTruncate.rows).toEqual([]);
+    } finally {
+      await db.close();
+    }
+  });
+
+  it('runs multi-actor assertions via testRlsQueries', async () => {
+    const root = makeTempRepo();
+    const sbDir = path.join(root, 'supabase');
+    mkdirSync(sbDir, { recursive: true });
+    writeFileSync(path.join(sbDir, 'schema.sql'), SAMPLE_MIGRATION);
+
+    const res = await testRlsQueries({
+      rootDir: root,
+      users: [
+        { id: USER_A, email: 'a@example.com' },
+        { id: USER_B, email: 'b@example.com' },
+      ],
+      seedSql: `INSERT INTO public.notes (user_id, body) VALUES ('${USER_A}', 'private');`,
+      queries: [
+        { label: 'owner sees row', role: 'authenticated', userId: USER_A, sql: 'SELECT body FROM public.notes' },
+        { label: 'stranger sees nothing', role: 'authenticated', userId: USER_B, sql: 'SELECT body FROM public.notes' },
+        { label: 'anon sees nothing', role: 'anon', sql: 'SELECT body FROM public.notes' },
+      ],
+    });
+
+    expect(res.ok).toBe(true);
+    expect(res.results[0]?.rowCount).toBe(1);
+    expect(res.results[1]?.rowCount).toBe(0);
+    expect(res.results[2]?.rowCount).toBe(0);
+  });
+});
+
+describe('CLI arg parsing', () => {
+  it('parses verify, inspect, and query flags cleanly', () => {
+    expect(parseVerifyArgs(['--dir', './app', '--strict', '--json'])).toEqual({
+      rootDir: './app',
+      strict: true,
+      json: true,
+    });
+    expect(parseInspectArgs(['--table', 'notes', '--json'])).toEqual({
+      table: 'notes',
+      json: true,
+    });
+    expect(parseQueryArgs(['--sql', 'SELECT 1', '--as', USER_A])).toMatchObject({
+      sql: 'SELECT 1',
+      role: 'authenticated',
+      userId: USER_A,
+    });
+    expect(parseQueryArgs(['--sql', 'SELECT 1', '--as', 'anon'])).toMatchObject({
+      sql: 'SELECT 1',
+      role: 'anon',
+      userId: undefined,
+    });
+  });
+});

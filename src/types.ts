@@ -1,0 +1,158 @@
+export type SqlSourceKind =
+  | 'supabase-migrations'
+  | 'supabase-schema'
+  | 'prisma-migrations'
+  | 'migrations-dir'
+  | 'explicit';
+
+export interface DiscoveredSqlFile {
+  name: string;
+  relativePath: string;
+  absolutePath: string;
+}
+
+export interface DiscoveredSqlSource {
+  kind: SqlSourceKind;
+  rootDir: string;
+  files: DiscoveredSqlFile[];
+}
+
+export interface PgcheckDbOptions {
+  /** Repository root directory (defaults to process.cwd()). */
+  rootDir?: string;
+  /** Explicit directory containing .sql files (overrides auto-discovery). */
+  migrationsDir?: string;
+  /** Explicit list of SQL file paths (relative to rootDir or absolute). */
+  sqlPaths?: string[];
+  /** Only apply migration files whose name is <= this prefix. */
+  upTo?: string;
+  /** Include Supabase auth & storage schema stubs (defaults to true). */
+  supabaseStubs?: boolean;
+}
+
+export interface SeedAuthUserInput {
+  id: string;
+  email?: string;
+  displayName?: string;
+  metadata?: Record<string, unknown>;
+  appMetadata?: Record<string, unknown>;
+  role?: string;
+}
+
+export type PgRole = 'anon' | 'authenticated' | 'service_role';
+
+export interface QueryExecutor {
+  query: <R = Record<string, unknown>>(
+    sql: string,
+    params?: unknown[],
+  ) => Promise<{ rows: R[]; affectedRows?: number }>;
+  exec: (sql: string) => Promise<unknown>;
+}
+
+export interface RlsTableAudit {
+  schema: string;
+  table: string;
+  rlsEnabled: boolean;
+  rlsForced: boolean;
+  policyCount: number;
+  policies: string[];
+}
+
+export interface MigrationStepResult {
+  name: string;
+  relativePath: string;
+  ok: boolean;
+  durationMs: number;
+  error?: {
+    message: string;
+    detail?: string;
+    hint?: string;
+    position?: string;
+  };
+}
+
+export interface VerifyMigrationsResult {
+  ok: boolean;
+  sourceKind: SqlSourceKind;
+  rootDir: string;
+  totalFiles: number;
+  appliedCount: number;
+  steps: MigrationStepResult[];
+  rlsAudit: RlsTableAudit[];
+  warnings: string[];
+}
+
+export interface ColumnInfo {
+  name: string;
+  dataType: string;
+  nullable: boolean;
+  defaultValue: string | null;
+}
+
+export interface PolicyInfo {
+  name: string;
+  command: string;
+  permissive: string;
+  roles: string[];
+  using: string | null;
+  withCheck: string | null;
+}
+
+export interface TableSchemaInfo {
+  schema: string;
+  name: string;
+  rlsEnabled: boolean;
+  rlsForced: boolean;
+  columns: ColumnInfo[];
+  policies: PolicyInfo[];
+}
+
+export interface FunctionInfo {
+  schema: string;
+  name: string;
+  arguments: string;
+  returnType: string;
+  securityDefiner: boolean;
+}
+
+export interface SchemaInspectionResult {
+  sourceKind: SqlSourceKind;
+  rootDir: string;
+  appliedFiles: string[];
+  tables: TableSchemaInfo[];
+  functions: FunctionInfo[];
+}
+
+export interface RlsQueryCase {
+  label?: string;
+  role: PgRole;
+  userId?: string;
+  email?: string;
+  jwtClaims?: Record<string, unknown>;
+  sql: string;
+  params?: unknown[];
+}
+
+export interface RlsQueryCaseResult {
+  label?: string;
+  role: PgRole;
+  userId?: string;
+  ok: boolean;
+  rowCount: number;
+  rows: Record<string, unknown>[];
+  error?: string;
+}
+
+export interface TestRlsQueriesOptions extends PgcheckDbOptions {
+  users?: SeedAuthUserInput[];
+  seedSql?: string;
+  seedFile?: string;
+  queries: RlsQueryCase[];
+}
+
+export interface TestRlsQueriesResult {
+  ok: boolean;
+  sourceKind: SqlSourceKind;
+  appliedFiles: string[];
+  results: RlsQueryCaseResult[];
+}
