@@ -39,9 +39,14 @@ export interface ParsedDiffArgs {
   json: boolean;
 }
 
-function takeValue(args: string[], index: number, flag: string): string {
+function takeValue(
+  args: string[],
+  index: number,
+  flag: string,
+  allowLeadingDash = false,
+): string {
   const val = args[index + 1];
-  if (!val || val.startsWith('--')) {
+  if (val === undefined || (!allowLeadingDash && val.startsWith('--'))) {
     throw new Error(`Missing value for ${flag}`);
   }
   return val;
@@ -109,12 +114,12 @@ export function parseQueryArgs(args: string[]): ParsedQueryArgs {
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     if (arg === '--sql') {
-      sql = takeValue(args, i, arg);
+      sql = takeValue(args, i, arg, true);
       i++;
     } else if (arg === '--as') {
       const target = takeValue(args, i, arg);
       i++;
-      if (target === 'anon' || target === 'service_role') {
+      if (target === 'anon' || target === 'service_role' || target === 'authenticated') {
         role = target;
       } else {
         role = 'authenticated';

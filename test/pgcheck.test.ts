@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   asAnon,
   asAuthenticatedUser,
+  asRole,
   asServiceRole,
   createPgcheckDb,
   diffSchema,
@@ -101,6 +102,17 @@ describe('discoverSqlSource', () => {
     const source = discoverSqlSource({ rootDir: root });
     expect(source.kind).toBe('prisma-migrations');
     expect(source.files.map((f) => f.name)).toEqual(['20260101_init/migration.sql']);
+  });
+
+  it('includes prefix-matching files when upTo is a prefix like "0001"', () => {
+    const root = makeTempRepo();
+    const migDir = path.join(root, 'supabase', 'migrations');
+    mkdirSync(migDir, { recursive: true });
+    writeFileSync(path.join(migDir, '0001_init.sql'), 'SELECT 1;');
+    writeFileSync(path.join(migDir, '0002_second.sql'), 'SELECT 2;');
+
+    const source = discoverSqlSource({ rootDir: root, upTo: '0001' });
+    expect(source.files.map((f) => f.name)).toEqual(['0001_init.sql']);
   });
 });
 
@@ -230,6 +242,53 @@ describe('RLS harness & testRlsQueries', () => {
     expect(res.results[1]?.rowCount).toBe(0);
     expect(res.results[2]?.rowCount).toBe(0);
   });
+
+  it('rejects invalid roles at runtime in asRole', async () => {
+    const root = makeTempRepo();
+    const sbDir = path.join(root, 'supabase');
+    mkdirSync(sbDir, { recursive: true });
+    writeFileSync(path.join(sbDir, 'schema.sql'), SAMPLE_MIGRATION);
+
+    const { db } = await createPgcheckDb({ rootDir: root });
+    try {
+      await expect(
+        asRole(db, 'postgres; DROP TABLE public.notes; --' as never, (tx) => tx.query('SELECT 1')),
+      ).rejects.toThrow(/Invalid role/i);
+    } finally {
+      await db.close();
+    }
+  });
+
+  it('rolls back write queries when isolate: true is set on testRlsQueries', async () => {
+    const root = makeTempRepo();
+    const sbDir = path.join(root, 'supabase');
+    mkdirSync(sbDir, { recursive: true });
+    writeFileSync(path.join(sbDir, 'schema.sql'), SAMPLE_MIGRATION);
+
+    const res = await testRlsQueries({
+      rootDir: root,
+      isolate: true,
+      users: [{ id: USER_A, email: 'a@example.com' }],
+      queries: [
+        {
+          label: 'insert rolled back',
+          role: 'authenticated',
+          userId: USER_A,
+          sql: `INSERT INTO public.notes (user_id, body) VALUES ('${USER_A}', 'ephemeral') RETURNING body`,
+        },
+        {
+          label: 'subsequent read sees 0 rows',
+          role: 'authenticated',
+          userId: USER_A,
+          sql: 'SELECT body FROM public.notes',
+        },
+      ],
+    });
+
+    expect(res.ok).toBe(true);
+    expect(res.results[0]?.rows).toEqual([{ body: 'ephemeral' }]);
+    expect(res.results[1]?.rowCount).toBe(0);
+  });
 });
 
 describe('CLI arg parsing', () => {
@@ -251,6 +310,11 @@ describe('CLI arg parsing', () => {
     expect(parseQueryArgs(['--sql', 'SELECT 1', '--as', 'anon'])).toMatchObject({
       sql: 'SELECT 1',
       role: 'anon',
+      userId: undefined,
+    });
+    expect(parseQueryArgs(['--sql', '-- comment\nSELECT 1', '--as', 'authenticated'])).toMatchObject({
+      sql: '-- comment\nSELECT 1',
+      role: 'authenticated',
       userId: undefined,
     });
     expect(parseDiffArgs(['--dir', './app', '--base', 'main', '--schema', 'public', '--json'])).toEqual({
@@ -320,5 +384,55 @@ CREATE TABLE public.tags (
     expect(md).toContain('RLS: OFF -> ON');
     expect(md).toContain('+ column `title`');
     expect(md).toContain('+ policy "Owner can read own notes"');
+  });
+
+  it('detects altered RLS policy USING body and throws on explicit missing baseRef', async () => {
+    const root = makeTempRepo();
+    const migDir = path.join(root, 'supabase', 'migrations');
+    mkdirSync(migDir, { recursive: true });
+
+    const initialMigration = `
+CREATE TABLE public.notes (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+  body text NOT NULL
+);
+ALTER TABLE public.notes ENABLE ROW LEVEL SECURITY;
+CREATE POLICY "Owner can read own notes"
+  ON public.notes FOR SELECT
+  TO authenticated
+  USING (auth.uid() = user_id);
+`;
+    writeFileSync(path.join(migDir, '0001_init.sql'), initialMigration, 'utf8');
+
+    const git = (args: string[]) =>
+      execFileSync('git', args, { cwd: root, stdio: ['ignore', 'pipe', 'pipe'] });
+
+    git(['init', '-b', 'main']);
+    git(['config', 'user.name', 'pgcheck-test']);
+    git(['config', 'user.email', 'test@example.com']);
+    git(['add', '.']);
+    git(['commit', '-m', 'initial']);
+
+    const policyChange = `
+DROP POLICY "Owner can read own notes" ON public.notes;
+CREATE POLICY "Owner can read own notes"
+  ON public.notes FOR SELECT
+  TO authenticated
+  USING (true);
+`;
+    writeFileSync(path.join(migDir, '0002_weaken_policy.sql'), policyChange, 'utf8');
+
+    const diff = await diffSchema({ rootDir: root, baseRef: 'main' });
+    expect(diff.hasChanges).toBe(true);
+    expect(diff.tableChanges).toHaveLength(1);
+    expect(diff.tableChanges[0]?.alteredPolicies).toHaveLength(1);
+    expect(diff.tableChanges[0]?.alteredPolicies[0]?.name).toBe('Owner can read own notes');
+    expect(diff.tableChanges[0]?.alteredPolicies[0]?.to.using).toBe('true');
+    expect(formatSchemaDiffMarkdown(diff)).toContain('~ policy "Owner can read own notes" definition changed');
+
+    await expect(diffSchema({ rootDir: root, baseRef: 'nonexistent-ref' })).rejects.toThrow(
+      /Unable to resolve base git ref/i,
+    );
   });
 });

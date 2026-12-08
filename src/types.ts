@@ -28,6 +28,8 @@ export interface PgcheckDbOptions {
   upTo?: string;
   /** Include Supabase auth & storage schema stubs (defaults to true). */
   supabaseStubs?: boolean;
+  /** Allow explicit migrationsDir or sqlPaths outside rootDir (defaults to false). */
+  allowExternalPaths?: boolean;
 }
 
 export interface SeedAuthUserInput {
@@ -147,6 +149,8 @@ export interface TestRlsQueriesOptions extends PgcheckDbOptions {
   users?: SeedAuthUserInput[];
   seedSql?: string;
   seedFile?: string;
+  /** When true, each query runs in a rolled-back transaction so writes do not leak to later queries. */
+  isolate?: boolean;
   queries: RlsQueryCase[];
 }
 
@@ -166,6 +170,8 @@ export interface DiffSchemaOptions {
   schema?: string;
   /** Include Supabase auth & storage schema stubs (defaults to true). */
   supabaseStubs?: boolean;
+  /** Allow explicit migrationsDir or sqlPaths outside rootDir (defaults to false). */
+  allowExternalPaths?: boolean;
 }
 
 export interface AlteredColumnDiff {
@@ -174,16 +180,34 @@ export interface AlteredColumnDiff {
   toType: string;
   fromNullable: boolean;
   toNullable: boolean;
+  fromDefault?: string | null;
+  toDefault?: string | null;
+}
+
+export interface AlteredPolicyDiff {
+  name: string;
+  from: PolicyInfo;
+  to: PolicyInfo;
+}
+
+export interface AlteredFunctionDiff {
+  signature: string;
+  fromReturnType: string;
+  toReturnType: string;
+  fromSecurityDefiner: boolean;
+  toSecurityDefiner: boolean;
 }
 
 export interface TableSchemaDiff {
   table: string;
   rlsChanged?: { from: boolean; to: boolean };
+  rlsForcedChanged?: { from: boolean; to: boolean };
   addedColumns: ColumnInfo[];
   droppedColumns: string[];
   alteredColumns: AlteredColumnDiff[];
   addedPolicies: string[];
   droppedPolicies: string[];
+  alteredPolicies: AlteredPolicyDiff[];
 }
 
 export interface SchemaDiffResult {
@@ -195,4 +219,5 @@ export interface SchemaDiffResult {
   tableChanges: TableSchemaDiff[];
   addedFunctions: string[];
   droppedFunctions: string[];
+  alteredFunctions: AlteredFunctionDiff[];
 }

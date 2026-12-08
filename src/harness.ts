@@ -8,7 +8,7 @@ import { pgcrypto } from '@electric-sql/pglite/contrib/pgcrypto';
 import { unaccent } from '@electric-sql/pglite/contrib/unaccent';
 import { uuid_ossp } from '@electric-sql/pglite/contrib/uuid_ossp';
 import { SUPABASE_BOOTSTRAP_SQL } from './bootstrap.js';
-import { discoverSqlSource } from './discover.js';
+import { discoverSqlSource, resolvePathInsideRoot } from './discover.js';
 import type {
   ColumnInfo,
   DiscoveredSqlSource,
@@ -33,6 +33,16 @@ export * from './types.js';
 export { discoverSqlSource } from './discover.js';
 export { SUPABASE_BOOTSTRAP_SQL } from './bootstrap.js';
 export { diffSchema, formatSchemaDiffMarkdown } from './diff.js';
+
+const ALLOWED_ROLES = new Set<PgRole>(['anon', 'authenticated', 'service_role']);
+
+class IsolateRollback extends Error {
+  constructor(
+    public readonly result: { rows: Record<string, unknown>[]; affectedRows?: number },
+  ) {
+    super('pgcheck isolate rollback');
+  }
+}
 
 export interface CreatedPgcheckDb {
   db: PGlite;
@@ -95,7 +105,7 @@ export async function createPgcheckDb(
 
     return { db, source, appliedFiles };
   } catch (err) {
-    await db.close();
+    await db.close().catch(() => {});
     throw err;
   }
 }
@@ -141,6 +151,11 @@ export async function asRole<T>(
     jwtClaims?: Record<string, unknown>;
   },
 ): Promise<T> {
+  if (!ALLOWED_ROLES.has(role)) {
+    throw new Error(
+      `Invalid role "${String(role)}". Expected one of: anon, authenticated, service_role.`,
+    );
+  }
   return db.transaction(async (tx) => {
     await tx.exec(`SET LOCAL ROLE ${role};`);
 
@@ -206,7 +221,12 @@ export async function truncatePublicTables(
 
   const targets = rows.map((r) => `public."${r.tablename.replace(/"/g, '""')}"`);
   if (options?.includeAuthUsers !== false) {
-    targets.push('auth.users');
+    const authCheck = await db.query<{ exists: string | null }>(
+      `SELECT to_regclass('auth.users')::text AS exists`,
+    );
+    if (authCheck.rows[0]?.exists) {
+      targets.push('auth.users');
+    }
   }
 
   if (targets.length > 0) {
@@ -328,7 +348,7 @@ export async function verifyMigrations(
       warnings,
     };
   } finally {
-    await db.close();
+    await db.close().catch(() => {});
   }
 }
 
@@ -355,11 +375,16 @@ export async function inspectSchema(
       is_nullable: string;
       column_default: string | null;
     }>(
-      `SELECT table_name, column_name, data_type, is_nullable, column_default
-       FROM information_schema.columns
-       WHERE table_schema = $1
-       ORDER BY table_name, ordinal_position`,
-      [targetSchema],
+      options.table
+        ? `SELECT table_name, column_name, data_type, is_nullable, column_default
+           FROM information_schema.columns
+           WHERE table_schema = $1 AND table_name = $2
+           ORDER BY table_name, ordinal_position`
+        : `SELECT table_name, column_name, data_type, is_nullable, column_default
+           FROM information_schema.columns
+           WHERE table_schema = $1
+           ORDER BY table_name, ordinal_position`,
+      options.table ? [targetSchema, options.table] : [targetSchema],
     );
 
     const policiesRes = await db.query<{
@@ -371,29 +396,38 @@ export async function inspectSchema(
       qual: string | null;
       with_check: string | null;
     }>(
-      `SELECT tablename, policyname, cmd, permissive, roles, qual, with_check
-       FROM pg_policies
-       WHERE schemaname = $1
-       ORDER BY tablename, policyname`,
-      [targetSchema],
+      options.table
+        ? `SELECT tablename, policyname, cmd, permissive, roles, qual, with_check
+           FROM pg_policies
+           WHERE schemaname = $1 AND tablename = $2
+           ORDER BY tablename, policyname`
+        : `SELECT tablename, policyname, cmd, permissive, roles, qual, with_check
+           FROM pg_policies
+           WHERE schemaname = $1
+           ORDER BY tablename, policyname`,
+      options.table ? [targetSchema, options.table] : [targetSchema],
     );
 
-    const funcsRes = await db.query<{
-      name: string;
-      arguments: string;
-      return_type: string;
-      security_definer: boolean;
-    }>(
-      `SELECT p.proname AS name,
-              pg_get_function_identity_arguments(p.oid) AS arguments,
-              pg_get_function_result(p.oid) AS return_type,
-              p.prosecdef AS security_definer
-       FROM pg_proc p
-       JOIN pg_namespace n ON n.oid = p.pronamespace
-       WHERE n.nspname = $1
-       ORDER BY p.proname`,
-      [targetSchema],
-    );
+    const funcsRows = options.table
+      ? []
+      : (
+          await db.query<{
+            name: string;
+            arguments: string;
+            return_type: string;
+            security_definer: boolean;
+          }>(
+            `SELECT p.proname AS name,
+                    pg_get_function_identity_arguments(p.oid) AS arguments,
+                    pg_get_function_result(p.oid) AS return_type,
+                    p.prosecdef AS security_definer
+             FROM pg_proc p
+             JOIN pg_namespace n ON n.oid = p.pronamespace
+             WHERE n.nspname = $1
+             ORDER BY p.proname`,
+            [targetSchema],
+          )
+        ).rows;
 
     const colsByTable = new Map<string, ColumnInfo[]>();
     for (const c of colsRes.rows) {
@@ -436,15 +470,13 @@ export async function inspectSchema(
       policies: policiesByTable.get(t.table) ?? [],
     }));
 
-    const functions: FunctionInfo[] = options.table
-      ? []
-      : funcsRes.rows.map((f) => ({
-          schema: targetSchema,
-          name: f.name,
-          arguments: f.arguments,
-          returnType: f.return_type,
-          securityDefiner: f.security_definer,
-        }));
+    const functions: FunctionInfo[] = funcsRows.map((f) => ({
+      schema: targetSchema,
+      name: f.name,
+      arguments: f.arguments,
+      returnType: f.return_type,
+      securityDefiner: f.security_definer,
+    }));
 
     return {
       sourceKind: source.kind,
@@ -454,7 +486,7 @@ export async function inspectSchema(
       functions,
     };
   } finally {
-    await db.close();
+    await db.close().catch(() => {});
   }
 }
 
@@ -475,9 +507,14 @@ export async function testRlsQueries(
     }
 
     if (options.seedFile) {
-      const seedPath = path.isAbsolute(options.seedFile)
-        ? options.seedFile
-        : path.resolve(source.rootDir, options.seedFile);
+      const seedPath = options.allowExternalPaths
+        ? path.isAbsolute(options.seedFile)
+          ? path.resolve(options.seedFile)
+          : path.resolve(source.rootDir, options.seedFile)
+        : resolvePathInsideRoot(source.rootDir, options.seedFile, 'Seed file');
+      if (!seedPath.toLowerCase().endsWith('.sql')) {
+        throw new Error(`Seed file must have a .sql extension: ${options.seedFile}`);
+      }
       await db.exec(readFileSync(seedPath, 'utf8'));
     }
 
@@ -488,16 +525,31 @@ export async function testRlsQueries(
     const results: RlsQueryCaseResult[] = [];
     for (const q of options.queries) {
       try {
-        const res = await asRole(
-          db,
-          q.role,
-          (tx) => tx.query(q.sql, q.params),
-          {
-            userId: q.userId,
-            email: q.email,
-            jwtClaims: q.jwtClaims,
-          },
-        );
+        let res: { rows: Record<string, unknown>[]; affectedRows?: number };
+        try {
+          res = await asRole(
+            db,
+            q.role,
+            async (tx) => {
+              const queryRes = await tx.query(q.sql, q.params);
+              if (options.isolate) {
+                throw new IsolateRollback(queryRes);
+              }
+              return queryRes;
+            },
+            {
+              userId: q.userId,
+              email: q.email,
+              jwtClaims: q.jwtClaims,
+            },
+          );
+        } catch (err) {
+          if (err instanceof IsolateRollback) {
+            res = err.result;
+          } else {
+            throw err;
+          }
+        }
         results.push({
           label: q.label,
           role: q.role,
@@ -526,6 +578,6 @@ export async function testRlsQueries(
       results,
     };
   } finally {
-    await db.close();
+    await db.close().catch(() => {});
   }
 }

@@ -1,6 +1,9 @@
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
+import { resolvePathInsideRoot } from './discover.js';
 import {
   diffSchema,
   formatSchemaDiffMarkdown,
@@ -9,10 +12,36 @@ import {
   verifyMigrations,
 } from './harness.js';
 
-function assertRootExists(rootDir: string): void {
-  if (!existsSync(rootDir)) {
-    throw new Error(`Repository root does not exist: ${rootDir}`);
+function readPackageVersion(): string {
+  try {
+    const pkgPath = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'package.json');
+    const pkg = JSON.parse(readFileSync(pkgPath, 'utf8')) as { version?: string };
+    return pkg.version ?? '0.0.0';
+  } catch {
+    return '0.0.0';
   }
+}
+
+const SERVER_VERSION = readPackageVersion();
+
+function assertRootExists(rootDir: string): void {
+  if (!existsSync(rootDir) || !statSync(rootDir).isDirectory()) {
+    throw new Error(`Repository root is not an existing directory: ${rootDir}`);
+  }
+}
+
+function confineOptionalPath(
+  rootDir: string,
+  targetPath: string | undefined,
+  label: string,
+  requireSqlExt = false,
+): string | undefined {
+  if (!targetPath) return undefined;
+  const resolved = resolvePathInsideRoot(rootDir, targetPath, label);
+  if (requireSqlExt && !resolved.toLowerCase().endsWith('.sql')) {
+    throw new Error(`${label} must have a .sql extension: ${targetPath}`);
+  }
+  return resolved;
 }
 
 function errorResult(err: unknown) {
@@ -29,7 +58,7 @@ function errorResult(err: unknown) {
 export function createPgcheckServer(defaultRoot = process.cwd()): McpServer {
   const server = new McpServer({
     name: 'pgcheck',
-    version: '0.1.0',
+    version: SERVER_VERSION,
   });
 
   server.registerTool(
@@ -61,9 +90,10 @@ export function createPgcheckServer(defaultRoot = process.cwd()): McpServer {
       try {
         const root = rootDir ?? defaultRoot;
         assertRootExists(root);
+        const safeMigrationsDir = confineOptionalPath(root, migrationsDir, 'Migrations directory');
         const result = await verifyMigrations({
           rootDir: root,
-          migrationsDir,
+          migrationsDir: safeMigrationsDir,
           upTo,
           supabaseStubs,
         });
@@ -105,9 +135,10 @@ export function createPgcheckServer(defaultRoot = process.cwd()): McpServer {
       try {
         const root = rootDir ?? defaultRoot;
         assertRootExists(root);
+        const safeMigrationsDir = confineOptionalPath(root, migrationsDir, 'Migrations directory');
         const result = await inspectSchema({
           rootDir: root,
-          migrationsDir,
+          migrationsDir: safeMigrationsDir,
           table,
           schema,
         });
@@ -155,6 +186,10 @@ export function createPgcheckServer(defaultRoot = process.cwd()): McpServer {
           .string()
           .optional()
           .describe('Optional path to a .sql seed file.'),
+        isolate: z
+          .boolean()
+          .optional()
+          .describe('When true, roll back each query transaction so writes do not affect subsequent queries.'),
         queries: z
           .array(
             z.object({
@@ -171,16 +206,19 @@ export function createPgcheckServer(defaultRoot = process.cwd()): McpServer {
           .describe('Ordered list of role-scoped queries to execute and report.'),
       },
     },
-    async ({ rootDir, migrationsDir, users, seedSql, seedFile, queries }) => {
+    async ({ rootDir, migrationsDir, users, seedSql, seedFile, isolate, queries }) => {
       try {
         const root = rootDir ?? defaultRoot;
         assertRootExists(root);
+        const safeMigrationsDir = confineOptionalPath(root, migrationsDir, 'Migrations directory');
+        const safeSeedFile = confineOptionalPath(root, seedFile, 'Seed file', true);
         const result = await testRlsQueries({
           rootDir: root,
-          migrationsDir,
+          migrationsDir: safeMigrationsDir,
           users,
           seedSql,
-          seedFile,
+          seedFile: safeSeedFile,
+          isolate,
           queries,
         });
         return {
@@ -205,8 +243,8 @@ export function createPgcheckServer(defaultRoot = process.cwd()): McpServer {
           .describe('Repository root directory (defaults to current working directory).'),
         baseRef: z
           .string()
-          .default('main')
-          .describe('Base git ref to compare against (default "main", falls back to "HEAD").'),
+          .optional()
+          .describe('Base git ref to compare against (defaults to "main", falling back to "HEAD").'),
         schema: z
           .string()
           .default('public')
