@@ -32,6 +32,13 @@ export interface ParsedQueryArgs {
   json: boolean;
 }
 
+export interface ParsedDiffArgs {
+  rootDir?: string;
+  baseRef?: string;
+  schema?: string;
+  json: boolean;
+}
+
 function takeValue(args: string[], index: number, flag: string): string {
   const val = args[index + 1];
   if (!val || val.startsWith('--')) {
@@ -147,6 +154,28 @@ export function parseQueryArgs(args: string[]): ParsedQueryArgs {
   }
 
   return { rootDir, migrationsDir, sql, role, userId, email, seedFile, json };
+}
+
+export function parseDiffArgs(args: string[]): ParsedDiffArgs {
+  const parsed: ParsedDiffArgs = { json: false };
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === '--dir' || arg === '--root') {
+      parsed.rootDir = takeValue(args, i, arg);
+      i++;
+    } else if (arg === '--base') {
+      parsed.baseRef = takeValue(args, i, arg);
+      i++;
+    } else if (arg === '--schema') {
+      parsed.schema = takeValue(args, i, arg);
+      i++;
+    } else if (arg === '--json') {
+      parsed.json = true;
+    } else {
+      throw new Error(`Unknown flag for diff: ${arg}`);
+    }
+  }
+  return parsed;
 }
 
 export function shouldFailVerify(result: VerifyMigrationsResult, strict: boolean): boolean {

@@ -4,12 +4,19 @@ import {
   formatInspectReport,
   formatQueryReport,
   formatVerifyReport,
+  parseDiffArgs,
   parseInspectArgs,
   parseQueryArgs,
   parseVerifyArgs,
   shouldFailVerify,
 } from './cli.js';
-import { inspectSchema, testRlsQueries, verifyMigrations } from './harness.js';
+import {
+  diffSchema,
+  formatSchemaDiffMarkdown,
+  inspectSchema,
+  testRlsQueries,
+  verifyMigrations,
+} from './harness.js';
 import { createPgcheckServer } from './server.js';
 
 const USAGE = `pgcheck - Zero-Docker in-memory PGlite verifier for Postgres/Supabase migrations & RLS
@@ -22,7 +29,9 @@ Usage:
   pgcheck inspect [--dir <path>] [--migrations <dir>] [--table <name>] [--schema <name>] [--json]
                           Inspect live tables, columns, RLS policies, and functions
   pgcheck query --sql "<sql>" [--as <uuid|anon|service_role>] [--seed <file>] [--dir <path>] [--json]
-                          Run a role-scoped SQL query against replayed migrations`;
+                          Run a role-scoped SQL query against replayed migrations
+  pgcheck diff [--dir <path>] [--base <ref>] [--schema <name>] [--json]
+                          Diff working-tree schema against a base git ref (default: main)`;
 
 async function main(): Promise<void> {
   const [, , command, ...args] = process.argv;
@@ -86,6 +95,21 @@ async function main(): Promise<void> {
     });
     console.log(parsed.json ? JSON.stringify(result, null, 2) : formatQueryReport(result));
     process.exitCode = result.ok ? 0 : 1;
+    return;
+  }
+
+  if (command === 'diff') {
+    if (args.includes('--help') || args.includes('-h')) {
+      console.log(USAGE);
+      return;
+    }
+    const parsed = parseDiffArgs(args);
+    const result = await diffSchema({
+      rootDir: parsed.rootDir ?? defaultRoot,
+      baseRef: parsed.baseRef,
+      schema: parsed.schema,
+    });
+    console.log(parsed.json ? JSON.stringify(result, null, 2) : formatSchemaDiffMarkdown(result));
     return;
   }
 

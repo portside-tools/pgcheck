@@ -1,7 +1,13 @@
 import { existsSync } from 'node:fs';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
-import { inspectSchema, testRlsQueries, verifyMigrations } from './harness.js';
+import {
+  diffSchema,
+  formatSchemaDiffMarkdown,
+  inspectSchema,
+  testRlsQueries,
+  verifyMigrations,
+} from './harness.js';
 
 function assertRootExists(rootDir: string): void {
   if (!existsSync(rootDir)) {
@@ -179,6 +185,48 @@ export function createPgcheckServer(defaultRoot = process.cwd()): McpServer {
         });
         return {
           content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
+        };
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'diff_schema',
+    {
+      title: 'Diff Schema Against Git Ref',
+      description:
+        'Compare the working-tree PostgreSQL schema against a base git ref (default "main") in PGlite and report added/dropped tables, column changes, RLS changes, policies, and functions.',
+      inputSchema: {
+        rootDir: z
+          .string()
+          .optional()
+          .describe('Repository root directory (defaults to current working directory).'),
+        baseRef: z
+          .string()
+          .default('main')
+          .describe('Base git ref to compare against (default "main", falls back to "HEAD").'),
+        schema: z
+          .string()
+          .default('public')
+          .describe('Target PostgreSQL schema (default "public").'),
+      },
+    },
+    async ({ rootDir, baseRef, schema }) => {
+      try {
+        const root = rootDir ?? defaultRoot;
+        assertRootExists(root);
+        const result = await diffSchema({
+          rootDir: root,
+          baseRef,
+          schema,
+        });
+        return {
+          content: [
+            { type: 'text', text: formatSchemaDiffMarkdown(result) },
+            { type: 'text', text: JSON.stringify(result, null, 2) },
+          ],
         };
       } catch (err) {
         return errorResult(err);

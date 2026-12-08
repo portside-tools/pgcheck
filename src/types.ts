@@ -156,3 +156,43 @@ export interface TestRlsQueriesResult {
   appliedFiles: string[];
   results: RlsQueryCaseResult[];
 }
+
+export interface DiffSchemaOptions {
+  /** Repository root directory (defaults to process.cwd()). */
+  rootDir?: string;
+  /** Base git ref to diff against (defaults to 'main', falling back to 'HEAD'). */
+  baseRef?: string;
+  /** Target PostgreSQL schema (defaults to 'public'). */
+  schema?: string;
+  /** Include Supabase auth & storage schema stubs (defaults to true). */
+  supabaseStubs?: boolean;
+}
+
+export interface AlteredColumnDiff {
+  name: string;
+  fromType: string;
+  toType: string;
+  fromNullable: boolean;
+  toNullable: boolean;
+}
+
+export interface TableSchemaDiff {
+  table: string;
+  rlsChanged?: { from: boolean; to: boolean };
+  addedColumns: ColumnInfo[];
+  droppedColumns: string[];
+  alteredColumns: AlteredColumnDiff[];
+  addedPolicies: string[];
+  droppedPolicies: string[];
+}
+
+export interface SchemaDiffResult {
+  baseRef: string;
+  schema: string;
+  hasChanges: boolean;
+  addedTables: string[];
+  droppedTables: string[];
+  tableChanges: TableSchemaDiff[];
+  addedFunctions: string[];
+  droppedFunctions: string[];
+}

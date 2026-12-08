@@ -32,6 +32,7 @@ export type { PGlite };
 export * from './types.js';
 export { discoverSqlSource } from './discover.js';
 export { SUPABASE_BOOTSTRAP_SQL } from './bootstrap.js';
+export { diffSchema, formatSchemaDiffMarkdown } from './diff.js';
 
 export interface CreatedPgcheckDb {
   db: PGlite;

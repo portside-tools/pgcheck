@@ -24,3 +24,8 @@ Use `pgcheck`'s MCP tools whenever a task touches SQL migrations, Supabase schem
   1. **Owner / authorized member** (`role: "authenticated"`, `userId: <owner>`) — confirms intended read/write succeeds.
   2. **Stranger** (`role: "authenticated"`, `userId: <other>`) — confirms cross-user read/write returns 0 rows or fails cleanly.
   3. **Anonymous** (`role: "anon"`) — confirms unauthenticated access is blocked unless intentionally public.
+
+## 4. Before Opening a PR or Handing Off — Diff Schema Against Base Ref
+
+- Call `diff_schema` (default `baseRef: "main"`, `schema: "public"`) or run `pgcheck diff` to compare the working-tree schema against the base git branch in PGlite.
+- Review added/dropped tables, column additions/drops/type or nullability changes, RLS enablement flips, policies, and functions before handing off.

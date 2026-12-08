@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -7,7 +8,9 @@ import {
   asAuthenticatedUser,
   asServiceRole,
   createPgcheckDb,
+  diffSchema,
   discoverSqlSource,
+  formatSchemaDiffMarkdown,
   inspectSchema,
   seedAuthUser,
   testRlsQueries,
@@ -15,6 +18,7 @@ import {
   verifyMigrations,
 } from '../src/harness.js';
 import {
+  parseDiffArgs,
   parseInspectArgs,
   parseQueryArgs,
   parseVerifyArgs,
@@ -249,5 +253,72 @@ describe('CLI arg parsing', () => {
       role: 'anon',
       userId: undefined,
     });
+    expect(parseDiffArgs(['--dir', './app', '--base', 'main', '--schema', 'public', '--json'])).toEqual({
+      rootDir: './app',
+      baseRef: 'main',
+      schema: 'public',
+      json: true,
+    });
+  });
+});
+
+describe('diffSchema', () => {
+  it('diffs working-tree migrations against a base git ref', async () => {
+    const root = makeTempRepo();
+    const migDir = path.join(root, 'supabase', 'migrations');
+    mkdirSync(migDir, { recursive: true });
+
+    const initialMigration = `
+CREATE TABLE public.notes (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+  body text NOT NULL
+);
+`;
+    writeFileSync(path.join(migDir, '0001_init.sql'), initialMigration, 'utf8');
+
+    const git = (args: string[]) =>
+      execFileSync('git', args, { cwd: root, stdio: ['ignore', 'pipe', 'pipe'] });
+
+    git(['init', '-b', 'main']);
+    git(['config', 'user.name', 'pgcheck-test']);
+    git(['config', 'user.email', 'test@example.com']);
+    git(['add', '.']);
+    git(['commit', '-m', 'initial migration']);
+
+    const secondMigration = `
+ALTER TABLE public.notes ADD COLUMN title text;
+ALTER TABLE public.notes ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY "Owner can read own notes"
+  ON public.notes FOR SELECT
+  TO authenticated
+  USING (auth.uid() = user_id);
+
+CREATE TABLE public.tags (
+  id serial PRIMARY KEY,
+  label text NOT NULL
+);
+`;
+    writeFileSync(path.join(migDir, '0002_add_tags_and_rls.sql'), secondMigration, 'utf8');
+
+    const diff = await diffSchema({ rootDir: root, baseRef: 'main' });
+
+    expect(diff.baseRef).toBe('main');
+    expect(diff.schema).toBe('public');
+    expect(diff.hasChanges).toBe(true);
+    expect(diff.addedTables).toEqual(['tags']);
+    expect(diff.droppedTables).toEqual([]);
+    expect(diff.tableChanges).toHaveLength(1);
+    expect(diff.tableChanges[0]?.table).toBe('notes');
+    expect(diff.tableChanges[0]?.rlsChanged).toEqual({ from: false, to: true });
+    expect(diff.tableChanges[0]?.addedColumns.map((c) => c.name)).toEqual(['title']);
+    expect(diff.tableChanges[0]?.addedPolicies).toEqual(['Owner can read own notes']);
+
+    const md = formatSchemaDiffMarkdown(diff);
+    expect(md).toContain('public.tags');
+    expect(md).toContain('RLS: OFF -> ON');
+    expect(md).toContain('+ column `title`');
+    expect(md).toContain('+ policy "Owner can read own notes"');
   });
 });
