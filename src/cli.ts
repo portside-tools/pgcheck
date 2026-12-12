@@ -11,6 +11,7 @@ export interface ParsedVerifyArgs {
   migrationsDir?: string;
   upTo?: string;
   schema?: string;
+  ignoreExtensions?: string[];
   strict: boolean;
   json: boolean;
 }
@@ -37,6 +38,8 @@ export interface ParsedQueryArgs {
 export interface ParsedDiffArgs {
   rootDir?: string;
   baseRef?: string;
+  migrationsDir?: string;
+  upTo?: string;
   schema?: string;
   json: boolean;
 }
@@ -80,6 +83,14 @@ export function parseVerifyArgs(args: string[]): ParsedVerifyArgs {
     } else if (arg === '--schema') {
       parsed.schema = takeValue(args, i, arg);
       i++;
+    } else if (arg === '--ignore-extensions') {
+      const val = takeValue(args, i, arg);
+      i++;
+      const list = val
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      parsed.ignoreExtensions = [...(parsed.ignoreExtensions ?? []), ...list];
     } else if (arg === '--strict') {
       parsed.strict = true;
     } else if (arg === '--json') {
@@ -185,6 +196,12 @@ export function parseDiffArgs(args: string[]): ParsedDiffArgs {
       i++;
     } else if (arg === '--base') {
       parsed.baseRef = takeValue(args, i, arg);
+      i++;
+    } else if (arg === '--migrations') {
+      parsed.migrationsDir = takeValue(args, i, arg);
+      i++;
+    } else if (arg === '--up-to') {
+      parsed.upTo = takeValue(args, i, arg);
       i++;
     } else if (arg === '--schema') {
       parsed.schema = takeValue(args, i, arg);

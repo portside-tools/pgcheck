@@ -27,13 +27,13 @@ const USAGE = `pgcheck - Zero-Docker in-memory PGlite verifier for Postgres/Supa
 Usage:
   pgcheck                 Start the MCP server over stdio
   pgcheck mcp             Start the MCP server over stdio
-  pgcheck verify [--dir <path>] [--migrations <dir>] [--up-to <prefix>] [--schema <name>] [--strict] [--json]
+  pgcheck verify [--dir <path>] [--migrations <dir>] [--up-to <prefix>] [--schema <name>] [--ignore-extensions <list>] [--strict] [--json]
                           Replay migrations in PGlite and audit RLS coverage
   pgcheck inspect [--dir <path>] [--migrations <dir>] [--table <name>] [--schema <name>] [--json]
                           Inspect live tables, columns, RLS policies, and functions
   pgcheck query --sql "<sql>" [--as <uuid|anon|service_role>] [--seed <file>] [--dir <path>] [--json]
                           Run a role-scoped SQL query against replayed migrations
-  pgcheck diff [--dir <path>] [--base <ref>] [--schema <name>] [--json]
+  pgcheck diff [--dir <path>] [--base <ref>] [--migrations <dir>] [--up-to <prefix>] [--schema <name>] [--json]
                           Diff working-tree schema against a base git ref (default: main)
   pgcheck types [--dir <path>] [--file <path>] [--schema <name>] [--write] [--check] [--json]
                           Generate or verify Supabase-compatible TypeScript types from live schema`;
@@ -58,6 +58,7 @@ async function main(): Promise<void> {
       migrationsDir: parsed.migrationsDir,
       upTo: parsed.upTo,
       schema: parsed.schema,
+      ignoreExtensions: parsed.ignoreExtensions,
     });
     console.log(parsed.json ? JSON.stringify(result, null, 2) : formatVerifyReport(result));
     process.exitCode = shouldFailVerify(result, parsed.strict) ? 1 : 0;
@@ -113,6 +114,8 @@ async function main(): Promise<void> {
     const result = await diffSchema({
       rootDir: parsed.rootDir ?? defaultRoot,
       baseRef: parsed.baseRef,
+      migrationsDir: parsed.migrationsDir,
+      upTo: parsed.upTo,
       schema: parsed.schema,
     });
     console.log(parsed.json ? JSON.stringify(result, null, 2) : formatSchemaDiffMarkdown(result));

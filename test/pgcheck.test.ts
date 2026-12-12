@@ -547,7 +547,10 @@ describe('typegen & checkTypesDrift', () => {
     expect(mapPgTypeToTs('boolean')).toBe('boolean');
     expect(mapPgTypeToTs('jsonb')).toBe('Json');
     expect(mapPgTypeToTs('ARRAY')).toBe('unknown[]');
-    expect(mapPgTypeToTs('text[]')).toBe('unknown[]');
+    expect(mapPgTypeToTs('text[]')).toBe('string[]');
+    expect(mapPgTypeToTs('_text')).toBe('string[]');
+    expect(mapPgTypeToTs('_int4')).toBe('number[]');
+    expect(mapPgTypeToTs('_uuid')).toBe('string[]');
     expect(mapPgTypeToTs('tsvector')).toBe('unknown');
   });
 
@@ -595,7 +598,7 @@ AS $$ SELECT 1; $$;
         '          views: number;',
         '          published: boolean;',
         '          metadata: Json | null;',
-        '          tags: unknown[];',
+        '          tags: string[];',
         '          created_at: string;',
         '        };',
       ].join('\n'),
@@ -611,7 +614,7 @@ AS $$ SELECT 1; $$;
         '          views?: number;',
         '          published?: boolean;',
         '          metadata?: Json | null;',
-        '          tags?: unknown[];',
+        '          tags?: string[];',
         '          created_at?: string;',
         '        };',
       ].join('\n'),
@@ -627,7 +630,7 @@ AS $$ SELECT 1; $$;
         '          views?: number;',
         '          published?: boolean;',
         '          metadata?: Json | null;',
-        '          tags?: unknown[];',
+        '          tags?: string[];',
         '          created_at?: string;',
         '        };',
       ].join('\n'),
@@ -636,10 +639,92 @@ AS $$ SELECT 1; $$;
     expect(generated.code).toContain(
       [
         '      publish_article: {',
-        '        Args: Record<string, unknown>;',
-        '        Returns: unknown;',
+        '        Args: { article_id: string };',
+        '        Returns: undefined;',
         '      };',
       ].join('\n'),
+    );
+  });
+
+  it('resolves Postgres ENUMs, enum arrays, typed arrays, and overloaded/typed Functions (#5 & #6)', async () => {
+    const root = makeTempRepo();
+    const sbDir = path.join(root, 'supabase');
+    mkdirSync(sbDir, { recursive: true });
+    writeFileSync(
+      path.join(sbDir, 'schema.sql'),
+      `
+CREATE TYPE public.mood AS ENUM ('sad', 'ok', 'happy');
+
+CREATE TABLE public.journal_entries (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  current_mood public.mood NOT NULL,
+  mood_history public.mood[] NOT NULL DEFAULT '{}'::public.mood[],
+  scores integer[] NOT NULL DEFAULT '{}'::integer[]
+);
+
+CREATE FUNCTION public.ping()
+RETURNS text
+LANGUAGE sql
+AS $$ SELECT 'pong'; $$;
+
+CREATE FUNCTION public.greet(person text)
+RETURNS text
+LANGUAGE sql
+AS $$ SELECT 'hi ' || person; $$;
+
+CREATE FUNCTION public.greet(person text, times integer DEFAULT 1)
+RETURNS text[]
+LANGUAGE sql
+AS $$ SELECT ARRAY[person]; $$;
+
+CREATE FUNCTION public.list_entries()
+RETURNS TABLE(id uuid, current_mood public.mood)
+LANGUAGE sql
+AS $$ SELECT id, current_mood FROM public.journal_entries; $$;
+`,
+      'utf8',
+    );
+
+    const generated = await generateDatabaseTypes({ rootDir: root });
+    expect(generated.functionCount).toBe(3);
+
+    expect(generated.code).toContain(
+      [
+        '    Enums: {',
+        '      mood: "sad" | "ok" | "happy";',
+        '    };',
+      ].join('\n'),
+    );
+
+    expect(generated.code).toContain('current_mood: Database["public"]["Enums"]["mood"];');
+    expect(generated.code).toContain('mood_history: Database["public"]["Enums"]["mood"][];');
+    expect(generated.code).toContain('scores: number[];');
+
+    expect(generated.code).toContain(
+      [
+        '      ping: {',
+        '        Args: Record<string, never>;',
+        '        Returns: string;',
+        '      };',
+      ].join('\n'),
+    );
+
+    expect(generated.code).toContain(
+      [
+        '      greet:',
+        '        | {',
+        '            Args: { person: string };',
+        '            Returns: string;',
+        '          }',
+        '        | {',
+        '            Args: { person: string; times?: number };',
+        '            Returns: string[];',
+        '          };',
+      ].join('\n'),
+    );
+
+    expect(generated.code).toContain(
+      'Returns: { id: string; current_mood: Database["public"]["Enums"]["mood"] }[];',
     );
   });
 
@@ -845,5 +930,144 @@ CREATE TABLE public.numbers (
       await client.close();
       await server.close();
     }
+  });
+
+  it('rejects multi-repo container directories without project markers (#12)', async () => {
+    const containerDir = makeTempRepo();
+    mkdirSync(path.join(containerDir, 'repo-a'), { recursive: true });
+    mkdirSync(path.join(containerDir, 'repo-b'), { recursive: true });
+
+    const server = createPgcheckServer(containerDir);
+    const client = new Client({ name: 'test-client', version: '1.0.0' });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+
+    try {
+      const res = await client.callTool({
+        name: 'verify_migrations',
+        arguments: { rootDir: containerDir },
+      });
+      expect(res.isError).toBe(true);
+      const text = (res.content as Array<{ type: string; text: string }>)[0]!.text;
+      expect(text).toContain('does not appear to be a project repository root');
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+});
+
+describe('v0.4.1 issue coverage (#7, #8, #9, #10, #11)', () => {
+  it('skips CREATE EXTENSION for ignored extensions in verifyMigrations and parses --ignore-extensions (#7)', async () => {
+    const root = makeTempRepo();
+    const migDir = path.join(root, 'supabase', 'migrations');
+    mkdirSync(migDir, { recursive: true });
+    writeFileSync(
+      path.join(migDir, '0001_ext.sql'),
+      `
+CREATE EXTENSION IF NOT EXISTS "vector" WITH SCHEMA "extensions";
+CREATE EXTENSION IF NOT EXISTS pg_cron;
+CREATE TABLE public.docs (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  title text NOT NULL
+);
+ALTER TABLE public.docs ENABLE ROW LEVEL SECURITY;
+CREATE POLICY "docs_read" ON public.docs FOR SELECT TO authenticated USING (true);
+`,
+      'utf8',
+    );
+
+    const parsed = parseVerifyArgs(['--ignore-extensions', 'vector,pg_cron']);
+    expect(parsed.ignoreExtensions).toEqual(['vector', 'pg_cron']);
+
+    const res = await verifyMigrations({ rootDir: root, ignoreExtensions: true });
+    expect(res.ok).toBe(true);
+    expect(res.appliedCount).toBe(1);
+    expect(res.warnings.some((w) => w.includes('Skipped CREATE EXTENSION "vector"'))).toBe(true);
+    expect(res.warnings.some((w) => w.includes('Skipped CREATE EXTENSION "pg_cron"'))).toBe(true);
+  });
+
+  it('runs rlsAudit and security warnings on tables created before a failing migration (#8)', async () => {
+    const root = makeTempRepo();
+    const migDir = path.join(root, 'supabase', 'migrations');
+    mkdirSync(migDir, { recursive: true });
+    writeFileSync(
+      path.join(migDir, '0001_ok.sql'),
+      `CREATE TABLE public.early_table (id int PRIMARY KEY);`,
+      'utf8',
+    );
+    writeFileSync(
+      path.join(migDir, '0002_fail.sql'),
+      `CREATE TABLE public.broken (id INVALID_TYPE_XYZ);`,
+      'utf8',
+    );
+
+    const res = await verifyMigrations({ rootDir: root });
+    expect(res.ok).toBe(false);
+    expect(res.appliedCount).toBe(1);
+    expect(res.rlsAudit.map((t) => t.table)).toEqual(['early_table']);
+    expect(res.warnings.some((w) => w.includes('early_table does NOT have RLS enabled'))).toBe(true);
+  });
+
+  it('emits a warning when multiple SQL migration directories exist (#11)', async () => {
+    const root = makeTempRepo();
+    const sbDir = path.join(root, 'supabase', 'migrations');
+    const prismaDir = path.join(root, 'prisma', 'migrations', '20260101_init');
+    mkdirSync(sbDir, { recursive: true });
+    mkdirSync(prismaDir, { recursive: true });
+    writeFileSync(path.join(sbDir, '0001_init.sql'), 'CREATE TABLE public.a (id int PRIMARY KEY);');
+    writeFileSync(path.join(prismaDir, 'migration.sql'), 'CREATE TABLE public.b (id int PRIMARY KEY);');
+
+    const source = discoverSqlSource({ rootDir: root });
+    expect(source.kind).toBe('supabase-migrations');
+    expect(source.warnings?.[0]).toContain('Multiple SQL migration directories detected');
+    expect(source.warnings?.[0]).toContain('supabase/migrations');
+    expect(source.warnings?.[0]).toContain('prisma/migrations');
+
+    const verifyRes = await verifyMigrations({ rootDir: root });
+    expect(verifyRes.warnings.some((w) => w.includes('Multiple SQL migration directories detected'))).toBe(true);
+  });
+
+  it('supports migrationsDir, sqlPaths, upTo, and 0-SQL-file working trees in diffSchema (#9 & #10)', async () => {
+    const root = makeTempRepo();
+    execFileSync('git', ['init', '-b', 'main'], { cwd: root });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: root });
+    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: root });
+
+    const customDir = path.join(root, 'custom', 'sql');
+    mkdirSync(customDir, { recursive: true });
+    writeFileSync(path.join(customDir, '0001_a.sql'), 'CREATE TABLE public.alpha (id int PRIMARY KEY);');
+    writeFileSync(path.join(customDir, '0002_b.sql'), 'CREATE TABLE public.beta (id int PRIMARY KEY);');
+
+    execFileSync('git', ['add', '.'], { cwd: root });
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: root });
+
+    // #9: upTo filters out 0002_b.sql in working tree vs full main
+    const upToDiff = await diffSchema({
+      rootDir: root,
+      migrationsDir: 'custom/sql',
+      upTo: '0001',
+    });
+    expect(upToDiff.hasChanges).toBe(false);
+
+    // #9: sqlPaths
+    const sqlPathsDiff = await diffSchema({
+      rootDir: root,
+      sqlPaths: ['custom/sql/0001_a.sql'],
+    });
+    expect(sqlPathsDiff.hasChanges).toBe(false);
+
+    // #10: 0-SQL-file working tree reports dropped tables instead of throwing
+    rmSync(customDir, { recursive: true, force: true });
+    const sbDir = path.join(root, 'supabase', 'migrations');
+    mkdirSync(sbDir, { recursive: true });
+    writeFileSync(path.join(sbDir, '0001_init.sql'), 'CREATE TABLE public.gamma (id int PRIMARY KEY);');
+    execFileSync('git', ['add', '.'], { cwd: root });
+    execFileSync('git', ['commit', '-m', 'add supabase'], { cwd: root });
+
+    rmSync(sbDir, { recursive: true, force: true });
+    const emptyDiff = await diffSchema({ rootDir: root, baseRef: 'HEAD' });
+    expect(emptyDiff.hasChanges).toBe(true);
+    expect(emptyDiff.droppedTables).toEqual(['gamma']);
   });
 });
