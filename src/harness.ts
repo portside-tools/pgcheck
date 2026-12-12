@@ -25,6 +25,7 @@ import type {
   TableSchemaInfo,
   TestRlsQueriesOptions,
   TestRlsQueriesResult,
+  VerifyMigrationsOptions,
   VerifyMigrationsResult,
 } from './types.js';
 
@@ -36,6 +37,47 @@ export { diffSchema, formatSchemaDiffMarkdown } from './diff.js';
 export { checkTypesDrift, generateDatabaseTypes, mapPgTypeToTs } from './typegen.js';
 
 const ALLOWED_ROLES = new Set<PgRole>(['anon', 'authenticated', 'service_role']);
+
+export const KNOWN_HOSTED_EXTENSIONS = [
+  'vector',
+  'pgvector',
+  'postgis',
+  'pg_cron',
+  'pg_net',
+  'supabase_vault',
+] as const;
+
+const CREATE_EXTENSION_RE =
+  /CREATE\s+EXTENSION\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:"([^"]+)"|([A-Za-z0-9_$-]+))[^;]*;/gi;
+
+function resolveIgnoredExtensions(ignoreExtensions?: string[] | boolean): Set<string> {
+  if (!ignoreExtensions) return new Set();
+  const list =
+    ignoreExtensions === true ? [...KNOWN_HOSTED_EXTENSIONS] : ignoreExtensions;
+  const set = new Set(list.map((ext) => ext.trim().toLowerCase()).filter(Boolean));
+  if (set.has('pgvector')) set.add('vector');
+  if (set.has('vector')) set.add('pgvector');
+  return set;
+}
+
+function preprocessSqlForIgnoredExtensions(
+  sql: string,
+  ignored: Set<string>,
+): { sql: string; skipped: string[] } {
+  if (ignored.size === 0) {
+    return { sql, skipped: [] };
+  }
+  const skipped: string[] = [];
+  const processed = sql.replace(CREATE_EXTENSION_RE, (match, quoted?: string, bare?: string) => {
+    const extName = (quoted ?? bare ?? '').trim();
+    if (extName && ignored.has(extName.toLowerCase())) {
+      skipped.push(extName);
+      return `/* pgcheck: skipped CREATE EXTENSION ${extName} */`;
+    }
+    return match;
+  });
+  return { sql: processed, skipped };
+}
 
 class IsolateRollback extends Error {
   constructor(
@@ -90,6 +132,7 @@ export async function createPgcheckDb(
   options: PgcheckDbOptions = {},
 ): Promise<CreatedPgcheckDb> {
   const source = discoverSqlSource(options);
+  const ignored = resolveIgnoredExtensions(options.ignoreExtensions);
   const db = newPgliteInstance();
 
   try {
@@ -99,7 +142,8 @@ export async function createPgcheckDb(
 
     const appliedFiles: string[] = [];
     for (const file of source.files) {
-      const sql = readFileSync(file.absolutePath, 'utf8');
+      const rawSql = readFileSync(file.absolutePath, 'utf8');
+      const { sql } = preprocessSqlForIgnoredExtensions(rawSql, ignored);
       await db.exec(sql);
       appliedFiles.push(file.relativePath);
     }
@@ -289,12 +333,14 @@ export async function auditRls(db: PGlite, schema = 'public'): Promise<RlsTableA
  * per-file execution results plus an RLS coverage audit and security checks.
  */
 export async function verifyMigrations(
-  options: PgcheckDbOptions & { schema?: string } = {},
+  options: VerifyMigrationsOptions = {},
 ): Promise<VerifyMigrationsResult> {
   const targetSchema = options.schema ?? 'public';
   const source = discoverSqlSource(options);
+  const ignored = resolveIgnoredExtensions(options.ignoreExtensions);
   const db = newPgliteInstance();
   const steps: MigrationStepResult[] = [];
+  const warnings: string[] = [...(source.warnings ?? [])];
 
   try {
     if (options.supabaseStubs !== false) {
@@ -305,7 +351,11 @@ export async function verifyMigrations(
     for (const file of source.files) {
       const start = Date.now();
       try {
-        const sql = readFileSync(file.absolutePath, 'utf8');
+        const rawSql = readFileSync(file.absolutePath, 'utf8');
+        const { sql, skipped } = preprocessSqlForIgnoredExtensions(rawSql, ignored);
+        for (const ext of skipped) {
+          warnings.push(`Skipped CREATE EXTENSION "${ext}" in ${file.relativePath} (ignored extension).`);
+        }
         await db.exec(sql);
         steps.push({
           name: file.name,
@@ -326,8 +376,11 @@ export async function verifyMigrations(
       }
     }
 
-    const rlsAudit = ok ? await auditRls(db, targetSchema) : [];
-    const warnings: string[] = [];
+    if (!ok) {
+      await db.exec('ROLLBACK;').catch(() => {});
+    }
+
+    const rlsAudit = await auditRls(db, targetSchema);
 
     for (const table of rlsAudit) {
       if (!table.rlsEnabled) {
@@ -339,70 +392,68 @@ export async function verifyMigrations(
       }
     }
 
-    if (ok) {
-      const unsafeFuncs = await db.query<{ name: string; arguments: string }>(
-        `SELECT p.proname AS name,
-                pg_get_function_identity_arguments(p.oid) AS arguments
-         FROM pg_proc p
-         JOIN pg_namespace n ON n.oid = p.pronamespace
-         WHERE n.nspname = $1
-           AND p.prosecdef = true
-           AND (
-             p.proconfig IS NULL
-             OR NOT EXISTS (
-               SELECT 1 FROM unnest(p.proconfig) cfg WHERE cfg LIKE 'search_path=%'
-             )
+    const unsafeFuncs = await db.query<{ name: string; arguments: string }>(
+      `SELECT p.proname AS name,
+              pg_get_function_identity_arguments(p.oid) AS arguments
+       FROM pg_proc p
+       JOIN pg_namespace n ON n.oid = p.pronamespace
+       WHERE n.nspname = $1
+         AND p.prosecdef = true
+         AND (
+           p.proconfig IS NULL
+           OR NOT EXISTS (
+             SELECT 1 FROM unnest(p.proconfig) cfg WHERE cfg LIKE 'search_path=%'
            )
-         ORDER BY p.proname`,
-        [targetSchema],
-      );
+         )
+       ORDER BY p.proname`,
+      [targetSchema],
+    );
 
-      for (const fn of unsafeFuncs.rows) {
+    for (const fn of unsafeFuncs.rows) {
+      warnings.push(
+        `Function ${targetSchema}.${fn.name}(${fn.arguments}) is SECURITY DEFINER without an explicit SET search_path.`,
+      );
+    }
+
+    const permissivePolicies = await db.query<{
+      tablename: string;
+      policyname: string;
+      cmd: string;
+      roles: string[] | string;
+      qual: string | null;
+      with_check: string | null;
+    }>(
+      `SELECT tablename, policyname, cmd, roles, qual, with_check
+       FROM pg_policies
+       WHERE schemaname = $1
+         AND (qual = 'true' OR with_check = 'true')
+       ORDER BY tablename, policyname`,
+      [targetSchema],
+    );
+
+    for (const p of permissivePolicies.rows) {
+      const roles = Array.isArray(p.roles)
+        ? p.roles
+        : String(p.roles)
+            .replace(/^\{|\}$/g, '')
+            .split(',')
+            .filter(Boolean);
+      const cmdUpper = p.cmd.toUpperCase();
+      const isWriteOrAll =
+        cmdUpper === 'INSERT' ||
+        cmdUpper === 'UPDATE' ||
+        cmdUpper === 'DELETE' ||
+        cmdUpper === 'ALL';
+      const isPublicOrAppRole = roles.some(
+        (r) => r === 'anon' || r === 'authenticated' || r === 'public',
+      );
+      const isAnonSelect =
+        cmdUpper === 'SELECT' && (roles.includes('anon') || roles.includes('public'));
+
+      if ((isWriteOrAll && isPublicOrAppRole) || isAnonSelect) {
         warnings.push(
-          `Function ${targetSchema}.${fn.name}(${fn.arguments}) is SECURITY DEFINER without an explicit SET search_path.`,
+          `Policy "${p.policyname}" on ${targetSchema}.${p.tablename} allows unrestricted ${p.cmd} access (true) for ${roles.join(', ')}.`,
         );
-      }
-
-      const permissivePolicies = await db.query<{
-        tablename: string;
-        policyname: string;
-        cmd: string;
-        roles: string[] | string;
-        qual: string | null;
-        with_check: string | null;
-      }>(
-        `SELECT tablename, policyname, cmd, roles, qual, with_check
-         FROM pg_policies
-         WHERE schemaname = $1
-           AND (qual = 'true' OR with_check = 'true')
-         ORDER BY tablename, policyname`,
-        [targetSchema],
-      );
-
-      for (const p of permissivePolicies.rows) {
-        const roles = Array.isArray(p.roles)
-          ? p.roles
-          : String(p.roles)
-              .replace(/^\{|\}$/g, '')
-              .split(',')
-              .filter(Boolean);
-        const cmdUpper = p.cmd.toUpperCase();
-        const isWriteOrAll =
-          cmdUpper === 'INSERT' ||
-          cmdUpper === 'UPDATE' ||
-          cmdUpper === 'DELETE' ||
-          cmdUpper === 'ALL';
-        const isPublicOrAppRole = roles.some(
-          (r) => r === 'anon' || r === 'authenticated' || r === 'public',
-        );
-        const isAnonSelect =
-          cmdUpper === 'SELECT' && (roles.includes('anon') || roles.includes('public'));
-
-        if ((isWriteOrAll && isPublicOrAppRole) || isAnonSelect) {
-          warnings.push(
-            `Policy "${p.policyname}" on ${targetSchema}.${p.tablename} allows unrestricted ${p.cmd} access (true) for ${roles.join(', ')}.`,
-          );
-        }
       }
     }
 
@@ -441,15 +492,17 @@ export async function inspectSchema(
       table_name: string;
       column_name: string;
       data_type: string;
+      udt_name: string;
+      udt_schema: string;
       is_nullable: string;
       column_default: string | null;
     }>(
       options.table
-        ? `SELECT table_name, column_name, data_type, is_nullable, column_default
+        ? `SELECT table_name, column_name, data_type, udt_name, udt_schema, is_nullable, column_default
            FROM information_schema.columns
            WHERE table_schema = $1 AND table_name = $2
            ORDER BY table_name, ordinal_position`
-        : `SELECT table_name, column_name, data_type, is_nullable, column_default
+        : `SELECT table_name, column_name, data_type, udt_name, udt_schema, is_nullable, column_default
            FROM information_schema.columns
            WHERE table_schema = $1
            ORDER BY table_name, ordinal_position`,
@@ -483,20 +536,49 @@ export async function inspectSchema(
           await db.query<{
             name: string;
             arguments: string;
+            full_arguments: string;
             return_type: string;
             security_definer: boolean;
           }>(
             `SELECT p.proname AS name,
                     pg_get_function_identity_arguments(p.oid) AS arguments,
+                    pg_get_function_arguments(p.oid) AS full_arguments,
                     pg_get_function_result(p.oid) AS return_type,
                     p.prosecdef AS security_definer
              FROM pg_proc p
              JOIN pg_namespace n ON n.oid = p.pronamespace
              WHERE n.nspname = $1
-             ORDER BY p.proname`,
+             ORDER BY p.proname, pg_get_function_identity_arguments(p.oid)`,
             [targetSchema],
           )
         ).rows;
+
+    const enumsRes = await db.query<{
+      schema: string;
+      name: string;
+      label: string;
+    }>(
+      `SELECT n.nspname AS schema,
+              t.typname AS name,
+              e.enumlabel AS label
+       FROM pg_type t
+       JOIN pg_namespace n ON n.oid = t.typnamespace
+       JOIN pg_enum e ON e.enumtypid = t.oid
+       WHERE t.typtype = 'e'
+         AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+       ORDER BY n.nspname, t.typname, e.enumsortorder`,
+    );
+
+    const enumMap = new Map<string, { schema: string; name: string; values: string[] }>();
+    for (const row of enumsRes.rows) {
+      const key = `${row.schema}.${row.name}`;
+      let entry = enumMap.get(key);
+      if (!entry) {
+        entry = { schema: row.schema, name: row.name, values: [] };
+        enumMap.set(key, entry);
+      }
+      entry.values.push(row.label);
+    }
 
     const colsByTable = new Map<string, ColumnInfo[]>();
     for (const c of colsRes.rows) {
@@ -504,6 +586,8 @@ export async function inspectSchema(
       list.push({
         name: c.column_name,
         dataType: c.data_type,
+        udtName: c.udt_name,
+        udtSchema: c.udt_schema,
         nullable: c.is_nullable === 'YES',
         defaultValue: c.column_default,
       });
@@ -543,6 +627,7 @@ export async function inspectSchema(
       schema: targetSchema,
       name: f.name,
       arguments: f.arguments,
+      fullArguments: f.full_arguments,
       returnType: f.return_type,
       securityDefiner: f.security_definer,
     }));
@@ -553,6 +638,7 @@ export async function inspectSchema(
       appliedFiles,
       tables,
       functions,
+      enums: Array.from(enumMap.values()),
     };
   } finally {
     await db.close().catch(() => {});

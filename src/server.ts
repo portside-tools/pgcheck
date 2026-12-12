@@ -24,9 +24,27 @@ function readPackageVersion(): string {
 
 const SERVER_VERSION = readPackageVersion();
 
+const PROJECT_ROOT_MARKERS = [
+  '.git',
+  'package.json',
+  'supabase',
+  'prisma',
+  'drizzle',
+  'migrations',
+  'db',
+] as const;
+
 function assertRootExists(rootDir: string): void {
   if (!existsSync(rootDir) || !statSync(rootDir).isDirectory()) {
     throw new Error(`Repository root is not an existing directory: ${rootDir}`);
+  }
+  const hasMarker = PROJECT_ROOT_MARKERS.some((marker) =>
+    existsSync(path.join(rootDir, marker)),
+  );
+  if (!hasMarker) {
+    throw new Error(
+      `Directory does not appear to be a project repository root (expected one of: ${PROJECT_ROOT_MARKERS.join(', ')}): ${rootDir}`,
+    );
   }
 }
 
@@ -92,9 +110,15 @@ export function createPgcheckServer(defaultRoot = process.cwd()): McpServer {
           .boolean()
           .default(true)
           .describe('Bootstrap Supabase auth/storage roles and helper functions (default true).'),
+        ignoreExtensions: z
+          .union([z.array(z.string()), z.boolean()])
+          .optional()
+          .describe(
+            'Optional extension names (or true for known hosted-only extensions: vector/pgvector, postgis, pg_cron, pg_net, supabase_vault) whose CREATE EXTENSION statements are skipped during PGlite replay.',
+          ),
       },
     },
-    async ({ rootDir, migrationsDir, upTo, schema, strict, supabaseStubs }) => {
+    async ({ rootDir, migrationsDir, upTo, schema, strict, supabaseStubs, ignoreExtensions }) => {
       try {
         const root = rootDir ?? defaultRoot;
         assertRootExists(root);
@@ -105,6 +129,7 @@ export function createPgcheckServer(defaultRoot = process.cwd()): McpServer {
           upTo,
           schema,
           supabaseStubs,
+          ignoreExtensions,
         });
         const ok = strict ? result.ok && result.warnings.length === 0 : result.ok;
         return {
@@ -271,19 +296,30 @@ export function createPgcheckServer(defaultRoot = process.cwd()): McpServer {
           .string()
           .optional()
           .describe('Base git ref to compare against (defaults to "main", falling back to "HEAD").'),
+        migrationsDir: z
+          .string()
+          .optional()
+          .describe('Optional explicit directory of .sql files.'),
+        upTo: z
+          .string()
+          .optional()
+          .describe('Optional migration filename prefix ceiling.'),
         schema: z
           .string()
           .default('public')
           .describe('Target PostgreSQL schema (default "public").'),
       },
     },
-    async ({ rootDir, baseRef, schema }) => {
+    async ({ rootDir, baseRef, migrationsDir, upTo, schema }) => {
       try {
         const root = rootDir ?? defaultRoot;
         assertRootExists(root);
+        const safeMigrationsDir = confineOptionalPath(root, migrationsDir, 'Migrations directory');
         const result = await diffSchema({
           rootDir: root,
           baseRef,
+          migrationsDir: safeMigrationsDir,
+          upTo,
           schema,
         });
         return {

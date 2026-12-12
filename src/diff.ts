@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { discoverSqlSource } from './discover.js';
 import { inspectSchema } from './harness.js';
 import type {
   AlteredColumnDiff,
@@ -89,12 +90,60 @@ function resolveBaseRef(
   return { label: 'main', commitSha: null };
 }
 
-function selectBaseSqlPaths(allPaths: string[]): string[] {
+function toPosixRelative(rootDir: string, targetPath: string): string {
+  const abs = path.isAbsolute(targetPath)
+    ? path.resolve(targetPath)
+    : path.resolve(rootDir, targetPath);
+  return path.relative(rootDir, abs).split(path.sep).join('/');
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function filterBasePathsUpTo(
+  paths: string[],
+  upTo?: string,
+  isPrisma = false,
+): string[] {
+  if (!upTo) return paths;
+  return paths.filter((p) => {
+    const name = isPrisma
+      ? p.replace(/^prisma\/migrations\//, '')
+      : path.posix.basename(p);
+    return name <= upTo || name.startsWith(upTo);
+  });
+}
+
+function selectBaseSqlPaths(
+  allPaths: string[],
+  rootDir: string,
+  options: DiffSchemaOptions,
+): string[] {
+  if (options.sqlPaths && options.sqlPaths.length > 0) {
+    const allSet = new Set(allPaths);
+    const matched = options.sqlPaths
+      .map((p) => toPosixRelative(rootDir, p))
+      .filter((rel) => allSet.has(rel));
+    return filterBasePathsUpTo(matched, options.upTo);
+  }
+
+  if (options.migrationsDir) {
+    const relDir = toPosixRelative(rootDir, options.migrationsDir).replace(/\/+$/, '');
+    const re = relDir
+      ? new RegExp(`^${escapeRegExp(relDir)}/[^/]+\\.sql$`)
+      : /^[^/]+\.sql$/;
+    return filterBasePathsUpTo(
+      allPaths.filter((p) => re.test(p)).sort(),
+      options.upTo,
+    );
+  }
+
   const supabaseMigrations = allPaths
     .filter((p) => /^supabase\/migrations\/[^/]+\.sql$/.test(p))
     .sort();
   if (supabaseMigrations.length > 0) {
-    return supabaseMigrations;
+    return filterBasePathsUpTo(supabaseMigrations, options.upTo);
   }
 
   if (allPaths.includes('supabase/schema.sql')) {
@@ -105,24 +154,24 @@ function selectBaseSqlPaths(allPaths: string[]): string[] {
     .filter((p) => /^prisma\/migrations\/[^/]+\/migration\.sql$/.test(p))
     .sort();
   if (prismaMigrations.length > 0) {
-    return prismaMigrations;
+    return filterBasePathsUpTo(prismaMigrations, options.upTo, true);
   }
 
   const drizzleMigrations = allPaths
     .filter((p) => /^drizzle\/[^/]+\.sql$/.test(p))
     .sort();
   if (drizzleMigrations.length > 0) {
-    return drizzleMigrations;
+    return filterBasePathsUpTo(drizzleMigrations, options.upTo);
   }
 
   const migrationsDir = allPaths.filter((p) => /^migrations\/[^/]+\.sql$/.test(p)).sort();
   if (migrationsDir.length > 0) {
-    return migrationsDir;
+    return filterBasePathsUpTo(migrationsDir, options.upTo);
   }
 
   const dbMigrationsDir = allPaths.filter((p) => /^db\/migrations\/[^/]+\.sql$/.test(p)).sort();
   if (dbMigrationsDir.length > 0) {
-    return dbMigrationsDir;
+    return filterBasePathsUpTo(dbMigrationsDir, options.upTo);
   }
 
   return [];
@@ -149,6 +198,7 @@ async function inspectBaseRefSchema(
   commitSha: string | null,
   schema: string,
   supabaseStubs: boolean,
+  options: DiffSchemaOptions,
 ): Promise<{ tables: TableSchemaInfo[]; functions: FunctionInfo[] }> {
   if (!commitSha) {
     return { tables: [], functions: [] };
@@ -172,7 +222,7 @@ async function inspectBaseRefSchema(
     .map((line) => line.trim())
     .filter(Boolean);
 
-  const selectedPaths = selectBaseSqlPaths(allPaths);
+  const selectedPaths = selectBaseSqlPaths(allPaths, rootDir, options);
   if (selectedPaths.length === 0) {
     return { tables: [], functions: [] };
   }
@@ -207,6 +257,49 @@ async function inspectBaseRefSchema(
   }
 }
 
+async function inspectWorkingTreeSchema(
+  rootDir: string,
+  schema: string,
+  supabaseStubs: boolean,
+  options: DiffSchemaOptions,
+): Promise<{ tables: TableSchemaInfo[]; functions: FunctionInfo[] }> {
+  let sourceFilesCount: number;
+  try {
+    const source = discoverSqlSource({
+      rootDir,
+      migrationsDir: options.migrationsDir,
+      sqlPaths: options.sqlPaths,
+      upTo: options.upTo,
+      allowExternalPaths: options.allowExternalPaths,
+    });
+    sourceFilesCount = source.files.length;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (
+      msg.startsWith('No SQL migrations or schema found under ') ||
+      msg.startsWith('No .sql files found in directory: ')
+    ) {
+      return { tables: [], functions: [] };
+    }
+    throw err;
+  }
+
+  if (sourceFilesCount === 0) {
+    return { tables: [], functions: [] };
+  }
+
+  const inspected = await inspectSchema({
+    rootDir,
+    migrationsDir: options.migrationsDir,
+    sqlPaths: options.sqlPaths,
+    upTo: options.upTo,
+    schema,
+    supabaseStubs,
+    allowExternalPaths: options.allowExternalPaths,
+  });
+  return { tables: inspected.tables, functions: inspected.functions };
+}
+
 /**
  * Compares the live PGlite schema of the current working tree against a base git ref
  * (defaulting to `main`, falling back to `HEAD`, or an empty schema if the base ref has no SQL).
@@ -219,12 +312,8 @@ export async function diffSchema(options: DiffSchemaOptions = {}): Promise<Schem
   const resolvedBase = resolveBaseRef(rootDir, options.baseRef);
 
   const [current, base] = await Promise.all([
-    inspectSchema({
-      rootDir,
-      schema,
-      supabaseStubs,
-    }),
-    inspectBaseRefSchema(rootDir, resolvedBase.commitSha, schema, supabaseStubs),
+    inspectWorkingTreeSchema(rootDir, schema, supabaseStubs, options),
+    inspectBaseRefSchema(rootDir, resolvedBase.commitSha, schema, supabaseStubs, options),
   ]);
 
   const baseTableMap = new Map(base.tables.map((t) => [t.name, t]));

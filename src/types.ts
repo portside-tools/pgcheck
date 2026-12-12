@@ -16,6 +16,7 @@ export interface DiscoveredSqlSource {
   kind: SqlSourceKind;
   rootDir: string;
   files: DiscoveredSqlFile[];
+  warnings?: string[];
 }
 
 export interface PgcheckDbOptions {
@@ -31,6 +32,13 @@ export interface PgcheckDbOptions {
   supabaseStubs?: boolean;
   /** Allow explicit migrationsDir or sqlPaths outside rootDir (defaults to false). */
   allowExternalPaths?: boolean;
+  /** Extension names (or `true` for known hosted-only extensions) whose CREATE EXTENSION statements are skipped during PGlite replay. */
+  ignoreExtensions?: string[] | boolean;
+}
+
+export interface VerifyMigrationsOptions extends PgcheckDbOptions {
+  /** Target PostgreSQL schema to audit for RLS coverage (defaults to 'public'). */
+  schema?: string;
 }
 
 export interface SeedAuthUserInput {
@@ -88,8 +96,16 @@ export interface VerifyMigrationsResult {
 export interface ColumnInfo {
   name: string;
   dataType: string;
+  udtName?: string;
+  udtSchema?: string;
   nullable: boolean;
   defaultValue: string | null;
+}
+
+export interface EnumInfo {
+  schema: string;
+  name: string;
+  values: string[];
 }
 
 export interface PolicyInfo {
@@ -114,6 +130,7 @@ export interface FunctionInfo {
   schema: string;
   name: string;
   arguments: string;
+  fullArguments?: string;
   returnType: string;
   securityDefiner: boolean;
 }
@@ -124,6 +141,7 @@ export interface SchemaInspectionResult {
   appliedFiles: string[];
   tables: TableSchemaInfo[];
   functions: FunctionInfo[];
+  enums?: EnumInfo[];
 }
 
 export interface RlsQueryCase {
@@ -169,6 +187,12 @@ export interface DiffSchemaOptions {
   baseRef?: string;
   /** Target PostgreSQL schema (defaults to 'public'). */
   schema?: string;
+  /** Explicit directory containing .sql files (overrides auto-discovery). */
+  migrationsDir?: string;
+  /** Explicit list of SQL file paths (relative to rootDir or absolute). */
+  sqlPaths?: string[];
+  /** Only apply migration files whose name is <= this prefix. */
+  upTo?: string;
   /** Include Supabase auth & storage schema stubs (defaults to true). */
   supabaseStubs?: boolean;
   /** Allow explicit migrationsDir or sqlPaths outside rootDir (defaults to false). */

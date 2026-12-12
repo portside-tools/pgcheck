@@ -116,18 +116,74 @@ export function discoverSqlSource(options: PgcheckDbOptions = {}): DiscoveredSql
     return { kind: 'explicit', rootDir, files: filterUpTo(files, options.upTo) };
   }
 
+  const candidates: Array<{
+    kind: DiscoveredSqlSource['kind'];
+    label: string;
+    files: DiscoveredSqlFile[];
+  }> = [];
+
   const supabaseMigrationsDir = path.join(rootDir, 'supabase', 'migrations');
   const supabaseMigrations = listSqlFilesInDir(rootDir, supabaseMigrationsDir);
   if (supabaseMigrations.length > 0) {
-    return {
+    candidates.push({
       kind: 'supabase-migrations',
-      rootDir,
-      files: filterUpTo(supabaseMigrations, options.upTo),
-    };
+      label: 'supabase/migrations',
+      files: supabaseMigrations,
+    });
   }
 
   const supabaseSchemaFile = path.join(rootDir, 'supabase', 'schema.sql');
-  if (existsSync(supabaseSchemaFile)) {
+  const hasSupabaseSchema = existsSync(supabaseSchemaFile);
+
+  const prismaMigrationsDir = path.join(rootDir, 'prisma', 'migrations');
+  const prismaMigrations = listPrismaMigrations(rootDir, prismaMigrationsDir);
+  if (prismaMigrations.length > 0) {
+    candidates.push({
+      kind: 'prisma-migrations',
+      label: 'prisma/migrations',
+      files: prismaMigrations,
+    });
+  }
+
+  const drizzleDir = path.join(rootDir, 'drizzle');
+  const drizzleMigrations = listSqlFilesInDir(rootDir, drizzleDir);
+  if (drizzleMigrations.length > 0) {
+    candidates.push({
+      kind: 'drizzle-migrations',
+      label: 'drizzle',
+      files: drizzleMigrations,
+    });
+  }
+
+  for (const rel of ['migrations', path.join('db', 'migrations')]) {
+    const candidate = path.join(rootDir, rel);
+    const found = listSqlFilesInDir(rootDir, candidate);
+    if (found.length > 0) {
+      candidates.push({
+        kind: 'migrations-dir',
+        label: rel.split(path.sep).join('/'),
+        files: found,
+      });
+    }
+  }
+
+  const dirWarnings =
+    candidates.length > 1
+      ? [
+          `Multiple SQL migration directories detected (${candidates.map((c) => c.label).join(', ')}); using ${candidates[0]!.label}.`,
+        ]
+      : undefined;
+
+  if (candidates[0] && candidates[0].kind === 'supabase-migrations') {
+    return {
+      kind: candidates[0].kind,
+      rootDir,
+      files: filterUpTo(candidates[0].files, options.upTo),
+      ...(dirWarnings ? { warnings: dirWarnings } : {}),
+    };
+  }
+
+  if (hasSupabaseSchema) {
     return {
       kind: 'supabase-schema',
       rootDir,
@@ -138,39 +194,18 @@ export function discoverSqlSource(options: PgcheckDbOptions = {}): DiscoveredSql
           absolutePath: supabaseSchemaFile,
         },
       ],
+      ...(dirWarnings ? { warnings: dirWarnings } : {}),
     };
   }
 
-  const prismaMigrationsDir = path.join(rootDir, 'prisma', 'migrations');
-  const prismaMigrations = listPrismaMigrations(rootDir, prismaMigrationsDir);
-  if (prismaMigrations.length > 0) {
+  if (candidates.length > 0) {
+    const chosen = candidates[0]!;
     return {
-      kind: 'prisma-migrations',
+      kind: chosen.kind,
       rootDir,
-      files: filterUpTo(prismaMigrations, options.upTo),
+      files: filterUpTo(chosen.files, options.upTo),
+      ...(dirWarnings ? { warnings: dirWarnings } : {}),
     };
-  }
-
-  const drizzleDir = path.join(rootDir, 'drizzle');
-  const drizzleMigrations = listSqlFilesInDir(rootDir, drizzleDir);
-  if (drizzleMigrations.length > 0) {
-    return {
-      kind: 'drizzle-migrations',
-      rootDir,
-      files: filterUpTo(drizzleMigrations, options.upTo),
-    };
-  }
-
-  for (const rel of ['migrations', path.join('db', 'migrations')]) {
-    const candidate = path.join(rootDir, rel);
-    const found = listSqlFilesInDir(rootDir, candidate);
-    if (found.length > 0) {
-      return {
-        kind: 'migrations-dir',
-        rootDir,
-        files: filterUpTo(found, options.upTo),
-      };
-    }
   }
 
   throw new Error(
