@@ -693,7 +693,7 @@ CREATE TABLE public.tasks (
 
 describe('v0.4.x bug fixes', () => {
   it('emits security warning for FOR SELECT TO public USING (true)', async () => {
-    const root = makeTempDir();
+    const root = makeTempRepo();
     const sbDir = path.join(root, 'supabase');
     mkdirSync(sbDir, { recursive: true });
     writeFileSync(
