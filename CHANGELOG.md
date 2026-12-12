@@ -2,6 +2,18 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.4.1] - 2026-12-12
+
+### Features
+
+- implement v0.4.1 issues (#5-#13) (#15)
+- compact MCP responses, row cap, and dynamic schema in verify report (#4)
+
+### Bug Fixes
+
+- **test:** use makeTempRepo helper in pgcheck.test.ts (#2)
+- apply 0.4.x fixes, backfill changelog, and use CHANGELOG.md in release workflow
+
 ## [0.4.0] - 2026-12-08
 
 ### Features
@@ -55,3 +67,5 @@ All notable changes to this project will be documented in this file.
 - **CLI (`src/cli.ts`, `src/index.ts`)**: Implemented `pgcheck verify`, `pgcheck inspect`, `pgcheck query`, and `pgcheck mcp` with human-readable and `--json` output formats plus `--strict` CI exit code support.
 - **Stdio MCP Server (`src/server.ts`)**: Exposed `verify_migrations`, `inspect_schema`, and `test_rls_query` over `@modelcontextprotocol/sdk` stdio transport.
 - **Agent Skill, Docs & CI**: Added `skills/pgcheck/SKILL.md`, Anchor governance files (`GLOSSARY.md`, `.anchor/invariants.md`, ADR `0001`), Vitest suite (`test/pgcheck.test.ts`), and `.github/workflows/ci.yml`.
+
+[0.4.1]: https://github.com/portside-tools/pgcheck/compare/v0.4.0...v0.4.1
