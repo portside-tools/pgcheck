@@ -7,7 +7,6 @@ import { resolvePathInsideRoot } from './discover.js';
 import {
   checkTypesDrift,
   diffSchema,
-  formatSchemaDiffMarkdown,
   inspectSchema,
   testRlsQueries,
   verifyMigrations,
@@ -109,7 +108,7 @@ export function createPgcheckServer(defaultRoot = process.cwd()): McpServer {
         });
         const ok = strict ? result.ok && result.warnings.length === 0 : result.ok;
         return {
-          content: [{ type: 'text', text: JSON.stringify({ ...result, ok }, null, 2) }],
+          content: [{ type: 'text', text: JSON.stringify({ ...result, ok }) }],
         };
       } catch (err) {
         return errorResult(err);
@@ -154,7 +153,7 @@ export function createPgcheckServer(defaultRoot = process.cwd()): McpServer {
           schema,
         });
         return {
-          content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
+          content: [{ type: 'text', text: JSON.stringify(result) }],
         };
       } catch (err) {
         return errorResult(err);
@@ -201,6 +200,12 @@ export function createPgcheckServer(defaultRoot = process.cwd()): McpServer {
           .boolean()
           .optional()
           .describe('When true, roll back each query transaction so writes do not affect subsequent queries.'),
+        maxRows: z
+          .number()
+          .int()
+          .positive()
+          .default(50)
+          .describe('Maximum number of rows returned per query (default 50).'),
         queries: z
           .array(
             z.object({
@@ -217,7 +222,7 @@ export function createPgcheckServer(defaultRoot = process.cwd()): McpServer {
           .describe('Ordered list of role-scoped queries to execute and report.'),
       },
     },
-    async ({ rootDir, migrationsDir, users, seedSql, seedFile, isolate, queries }) => {
+    async ({ rootDir, migrationsDir, users, seedSql, seedFile, isolate, maxRows, queries }) => {
       try {
         const root = rootDir ?? defaultRoot;
         assertRootExists(root);
@@ -232,8 +237,18 @@ export function createPgcheckServer(defaultRoot = process.cwd()): McpServer {
           isolate,
           queries,
         });
+        const cappedResults = result.results.map((r) =>
+          r.rows.length > maxRows
+            ? {
+                ...r,
+                rows: r.rows.slice(0, maxRows),
+                truncated: true,
+                totalRows: r.rows.length,
+              }
+            : r,
+        );
         return {
-          content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
+          content: [{ type: 'text', text: JSON.stringify({ ...result, results: cappedResults }) }],
         };
       } catch (err) {
         return errorResult(err);
@@ -272,10 +287,7 @@ export function createPgcheckServer(defaultRoot = process.cwd()): McpServer {
           schema,
         });
         return {
-          content: [
-            { type: 'text', text: formatSchemaDiffMarkdown(result) },
-            { type: 'text', text: JSON.stringify(result, null, 2) },
-          ],
+          content: [{ type: 'text', text: JSON.stringify(result) }],
         };
       } catch (err) {
         return errorResult(err);
@@ -327,8 +339,12 @@ export function createPgcheckServer(defaultRoot = process.cwd()): McpServer {
           schema,
           write,
         });
+        const payload =
+          result.inSync || result.wrote
+            ? (({ code: _code, ...rest }) => rest)(result)
+            : result;
         return {
-          content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
+          content: [{ type: 'text', text: JSON.stringify(payload) }],
         };
       } catch (err) {
         return errorResult(err);

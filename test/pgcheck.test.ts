@@ -21,7 +21,10 @@ import {
   truncatePublicTables,
   verifyMigrations,
 } from '../src/harness.js';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import {
+  formatVerifyReport,
   parseDiffArgs,
   parseInspectArgs,
   parseQueryArgs,
@@ -29,6 +32,7 @@ import {
   parseVerifyArgs,
   shouldFailVerify,
 } from '../src/cli.js';
+import { createPgcheckServer } from '../src/server.js';
 
 const USER_A = '11111111-1111-4111-8111-111111111111';
 const USER_B = '22222222-2222-4222-8222-222222222222';
@@ -723,5 +727,123 @@ CREATE POLICY "Anyone can read public items"
       strict: true,
       json: true,
     });
+  });
+
+  it('uses actual schema name in formatVerifyReport', () => {
+    const report = formatVerifyReport({
+      ok: true,
+      sourceKind: 'supabase-schema',
+      rootDir: '/tmp/repo',
+      totalFiles: 1,
+      appliedCount: 1,
+      steps: [
+        {
+          name: 'schema.sql',
+          relativePath: 'supabase/schema.sql',
+          ok: true,
+          durationMs: 12,
+        },
+      ],
+      rlsAudit: [
+        {
+          schema: 'app',
+          table: 'widgets',
+          rlsEnabled: true,
+          rlsForced: false,
+          policyCount: 1,
+          policies: ['widgets_select'],
+        },
+      ],
+      warnings: [],
+    });
+
+    expect(report).toContain('RLS Audit (app schema):');
+    expect(report).toContain('[RLS ON ] app.widgets (1 policy)');
+    expect(report).not.toContain('public');
+  });
+});
+
+describe('pgcheck MCP server compact output', () => {
+  it('returns minified JSON, omits check_types code when inSync/wrote, and caps test_rls_query rows', async () => {
+    const root = makeTempRepo();
+    const sbDir = path.join(root, 'supabase');
+    mkdirSync(sbDir, { recursive: true });
+    writeFileSync(
+      path.join(sbDir, 'schema.sql'),
+      `
+CREATE TABLE public.numbers (
+  n int PRIMARY KEY
+);
+`,
+      'utf8',
+    );
+
+    const server = createPgcheckServer(root);
+    const client = new Client({ name: 'test-client', version: '1.0.0' });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+
+    try {
+      const verifyRes = await client.callTool({
+        name: 'verify_migrations',
+        arguments: { rootDir: root },
+      });
+      const verifyText = (verifyRes.content as Array<{ type: string; text: string }>)[0]!.text;
+      expect(verifyText).not.toContain('\n  ');
+      expect(JSON.parse(verifyText).ok).toBe(true);
+
+      const queryRes = await client.callTool({
+        name: 'test_rls_query',
+        arguments: {
+          rootDir: root,
+          maxRows: 3,
+          queries: [
+            {
+              role: 'service_role',
+              sql: 'SELECT generate_series(1, 5) AS n',
+            },
+          ],
+        },
+      });
+      const queryText = (queryRes.content as Array<{ type: string; text: string }>)[0]!.text;
+      expect(queryText).not.toContain('\n  ');
+      const queryParsed = JSON.parse(queryText);
+      expect(queryParsed.results[0].rows).toHaveLength(3);
+      expect(queryParsed.results[0].truncated).toBe(true);
+      expect(queryParsed.results[0].totalRows).toBe(5);
+
+      const driftRes = await client.callTool({
+        name: 'check_types',
+        arguments: { rootDir: root },
+      });
+      const driftParsed = JSON.parse(
+        (driftRes.content as Array<{ type: string; text: string }>)[0]!.text,
+      );
+      expect(driftParsed.inSync).toBe(false);
+      expect(typeof driftParsed.code).toBe('string');
+
+      const writeRes = await client.callTool({
+        name: 'check_types',
+        arguments: { rootDir: root, write: true },
+      });
+      const writeParsed = JSON.parse(
+        (writeRes.content as Array<{ type: string; text: string }>)[0]!.text,
+      );
+      expect(writeParsed.wrote).toBe(true);
+      expect(writeParsed.code).toBeUndefined();
+
+      const syncRes = await client.callTool({
+        name: 'check_types',
+        arguments: { rootDir: root },
+      });
+      const syncParsed = JSON.parse(
+        (syncRes.content as Array<{ type: string; text: string }>)[0]!.text,
+      );
+      expect(syncParsed.inSync).toBe(true);
+      expect(syncParsed.code).toBeUndefined();
+    } finally {
+      await client.close();
+      await server.close();
+    }
   });
 });

@@ -253,8 +253,9 @@ export function formatVerifyReport(result: VerifyMigrationsResult): string {
   }
 
   if (result.rlsAudit.length > 0) {
+    const schemaName = result.rlsAudit[0]!.schema;
     lines.push('');
-    lines.push('RLS Audit (public schema):');
+    lines.push(`RLS Audit (${schemaName} schema):`);
     for (const table of result.rlsAudit) {
       const status = table.rlsEnabled
         ? table.policyCount > 0
@@ -262,7 +263,7 @@ export function formatVerifyReport(result: VerifyMigrationsResult): string {
           : 'RLS ON (0 policies)'
         : 'RLS OFF';
       lines.push(
-        `  [${status}] public.${table.table} (${table.policyCount} ${table.policyCount === 1 ? 'policy' : 'policies'})`,
+        `  [${status}] ${table.schema}.${table.table} (${table.policyCount} ${table.policyCount === 1 ? 'policy' : 'policies'})`,
       );
     }
   }
