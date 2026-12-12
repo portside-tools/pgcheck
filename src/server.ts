@@ -81,13 +81,21 @@ export function createPgcheckServer(defaultRoot = process.cwd()): McpServer {
           .string()
           .optional()
           .describe('Optional migration filename prefix ceiling.'),
+        schema: z
+          .string()
+          .default('public')
+          .describe('Target PostgreSQL schema to audit for RLS coverage (default "public").'),
+        strict: z
+          .boolean()
+          .default(false)
+          .describe('When true, treat any security lint warning as a failure (ok: false).'),
         supabaseStubs: z
           .boolean()
           .default(true)
           .describe('Bootstrap Supabase auth/storage roles and helper functions (default true).'),
       },
     },
-    async ({ rootDir, migrationsDir, upTo, supabaseStubs }) => {
+    async ({ rootDir, migrationsDir, upTo, schema, strict, supabaseStubs }) => {
       try {
         const root = rootDir ?? defaultRoot;
         assertRootExists(root);
@@ -96,10 +104,12 @@ export function createPgcheckServer(defaultRoot = process.cwd()): McpServer {
           rootDir: root,
           migrationsDir: safeMigrationsDir,
           upTo,
+          schema,
           supabaseStubs,
         });
+        const ok = strict ? result.ok && result.warnings.length === 0 : result.ok;
         return {
-          content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
+          content: [{ type: 'text', text: JSON.stringify({ ...result, ok }, null, 2) }],
         };
       } catch (err) {
         return errorResult(err);
@@ -284,6 +294,10 @@ export function createPgcheckServer(defaultRoot = process.cwd()): McpServer {
           .string()
           .optional()
           .describe('Repository root directory (defaults to current working directory).'),
+        migrationsDir: z
+          .string()
+          .optional()
+          .describe('Optional explicit directory of .sql files.'),
         filePath: z
           .string()
           .optional()
@@ -300,13 +314,15 @@ export function createPgcheckServer(defaultRoot = process.cwd()): McpServer {
           .describe('When true, write generated types to disk atomically (default false).'),
       },
     },
-    async ({ rootDir, filePath, schema, write }) => {
+    async ({ rootDir, migrationsDir, filePath, schema, write }) => {
       try {
         const root = rootDir ?? defaultRoot;
         assertRootExists(root);
+        const safeMigrationsDir = confineOptionalPath(root, migrationsDir, 'Migrations directory');
         const safeFilePath = confineOptionalPath(root, filePath, 'Types file');
         const result = await checkTypesDrift({
           rootDir: root,
+          migrationsDir: safeMigrationsDir,
           filePath: safeFilePath,
           schema,
           write,

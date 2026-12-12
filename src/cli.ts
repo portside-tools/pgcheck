@@ -10,6 +10,7 @@ export interface ParsedVerifyArgs {
   rootDir?: string;
   migrationsDir?: string;
   upTo?: string;
+  schema?: string;
   strict: boolean;
   json: boolean;
 }
@@ -75,6 +76,9 @@ export function parseVerifyArgs(args: string[]): ParsedVerifyArgs {
       i++;
     } else if (arg === '--up-to') {
       parsed.upTo = takeValue(args, i, arg);
+      i++;
+    } else if (arg === '--schema') {
+      parsed.schema = takeValue(args, i, arg);
       i++;
     } else if (arg === '--strict') {
       parsed.strict = true;

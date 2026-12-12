@@ -690,3 +690,38 @@ CREATE TABLE public.tasks (
     ).rejects.toThrow(/escapes repository root/i);
   });
 });
+
+describe('v0.4.x bug fixes', () => {
+  it('emits security warning for FOR SELECT TO public USING (true)', async () => {
+    const root = makeTempDir();
+    const sbDir = path.join(root, 'supabase');
+    mkdirSync(sbDir, { recursive: true });
+    writeFileSync(
+      path.join(sbDir, 'schema.sql'),
+      `
+CREATE TABLE public.public_items (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  title text NOT NULL
+);
+ALTER TABLE public.public_items ENABLE ROW LEVEL SECURITY;
+CREATE POLICY "Anyone can read public items"
+  ON public.public_items FOR SELECT
+  TO public
+  USING (true);
+`,
+      'utf8',
+    );
+
+    const result = await verifyMigrations({ rootDir: root });
+    expect(result.ok).toBe(true);
+    expect(result.warnings.some((w) => w.includes('Anyone can read public items'))).toBe(true);
+  });
+
+  it('parses --schema flag in parseVerifyArgs', () => {
+    expect(parseVerifyArgs(['--schema', 'app', '--strict', '--json'])).toEqual({
+      schema: 'app',
+      strict: true,
+      json: true,
+    });
+  });
+});

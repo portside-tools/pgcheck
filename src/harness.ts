@@ -395,7 +395,8 @@ export async function verifyMigrations(
         const isPublicOrAppRole = roles.some(
           (r) => r === 'anon' || r === 'authenticated' || r === 'public',
         );
-        const isAnonSelect = cmdUpper === 'SELECT' && roles.includes('anon');
+        const isAnonSelect =
+          cmdUpper === 'SELECT' && (roles.includes('anon') || roles.includes('public'));
 
         if ((isWriteOrAll && isPublicOrAppRole) || isAnonSelect) {
           warnings.push(

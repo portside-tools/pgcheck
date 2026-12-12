@@ -27,7 +27,7 @@ const USAGE = `pgcheck - Zero-Docker in-memory PGlite verifier for Postgres/Supa
 Usage:
   pgcheck                 Start the MCP server over stdio
   pgcheck mcp             Start the MCP server over stdio
-  pgcheck verify [--dir <path>] [--migrations <dir>] [--up-to <prefix>] [--strict] [--json]
+  pgcheck verify [--dir <path>] [--migrations <dir>] [--up-to <prefix>] [--schema <name>] [--strict] [--json]
                           Replay migrations in PGlite and audit RLS coverage
   pgcheck inspect [--dir <path>] [--migrations <dir>] [--table <name>] [--schema <name>] [--json]
                           Inspect live tables, columns, RLS policies, and functions
@@ -57,6 +57,7 @@ async function main(): Promise<void> {
       rootDir: parsed.rootDir ?? defaultRoot,
       migrationsDir: parsed.migrationsDir,
       upTo: parsed.upTo,
+      schema: parsed.schema,
     });
     console.log(parsed.json ? JSON.stringify(result, null, 2) : formatVerifyReport(result));
     process.exitCode = shouldFailVerify(result, parsed.strict) ? 1 : 0;
